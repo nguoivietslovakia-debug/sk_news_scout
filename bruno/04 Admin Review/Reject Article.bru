@@ -1,0 +1,15 @@
+meta {
+  name: Reject Article
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/admin/articles/{{articleId}}/reject
+  body: none
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{accessToken}}
+}

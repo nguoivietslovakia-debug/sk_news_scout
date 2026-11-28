@@ -1,0 +1,11 @@
+meta {
+  name: Get Article By Slug
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/api/v1/articles/{{slug}}
+  body: none
+  auth: none
+}

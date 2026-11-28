@@ -1,0 +1,29 @@
+meta {
+  name: Create Source
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/admin/sources
+  body: json
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{accessToken}}
+}
+
+body:json {
+  {
+    "name": "TASR Slovakia",
+    "url": "https://www.teraz.sk/rss/slovensko.rss",
+    "source_type": "rss",
+    "default_category": "lifestyle",
+    "language": "sk",
+    "crawl_frequency": "daily",
+    "crawl_weekday": null,
+    "trust_score": 9,
+    "active": true
+  }
+}

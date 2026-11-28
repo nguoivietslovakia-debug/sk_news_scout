@@ -1,0 +1,89 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  @apply bg-canvas text-slate-900 antialiased;
+  margin: 0;
+  min-height: 100vh;
+}
+
+#root {
+  min-height: 100vh;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+.markdown-preview h1,
+.markdown-preview h2,
+.markdown-preview h3,
+.markdown-preview h4 {
+  @apply mb-3 mt-5 font-semibold text-slate-950;
+}
+
+.markdown-preview h1 {
+  @apply text-2xl;
+}
+
+.markdown-preview h2 {
+  @apply text-xl;
+}
+
+.markdown-preview h3 {
+  @apply text-lg;
+}
+
+.markdown-preview p,
+.markdown-preview ul,
+.markdown-preview ol,
+.markdown-preview blockquote,
+.markdown-preview pre,
+.markdown-preview table {
+  @apply mb-4;
+}
+
+.markdown-preview ul {
+  @apply list-disc pl-6;
+}
+
+.markdown-preview ol {
+  @apply list-decimal pl-6;
+}
+
+.markdown-preview a {
+  @apply font-medium text-brand underline underline-offset-2;
+}
+
+.markdown-preview blockquote {
+  @apply border-l-4 border-slate-200 pl-4 text-slate-600;
+}
+
+.markdown-preview code {
+  @apply rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[0.9em] text-slate-900;
+}
+
+.markdown-preview pre {
+  @apply overflow-auto rounded-lg bg-slate-950 p-4 text-slate-50;
+}
+
+.markdown-preview pre code {
+  @apply bg-transparent p-0 text-slate-50;
+}
+
+.markdown-preview table {
+  @apply w-full border-collapse text-left;
+}
+
+.markdown-preview th,
+.markdown-preview td {
+  @apply border border-slate-200 px-3 py-2;
+}
+
+.markdown-preview th {
+  @apply bg-slate-50 font-semibold text-slate-950;
+}

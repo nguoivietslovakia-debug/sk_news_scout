@@ -1,0 +1,27 @@
+meta {
+  name: Update Article
+  type: http
+  seq: 2
+}
+
+patch {
+  url: {{baseUrl}}/admin/articles/{{articleId}}
+  body: json
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{accessToken}}
+}
+
+body:json {
+  {
+    "title": "Bản nháp đã chỉnh sửa",
+    "summary": "Tóm tắt ngắn để kiểm thử Bruno.",
+    "tags": [
+      "slovakia",
+      "nguoi-viet"
+    ],
+    "needs_human_review": true
+  }
+}

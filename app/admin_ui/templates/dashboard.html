@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>NguoiViet.sk AI Newsroom</title>
+    <link rel="stylesheet" href="/static/admin.css">
+  </head>
+  <body>
+    <main>
+      <h1>NguoiViet.sk AI Newsroom</h1>
+      <section>
+        <h2>Sources ({{ source_count }})</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Type</th>
+              <th>Frequency</th>
+              <th>Active</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for source in sources %}
+            <tr>
+              <td>{{ source.name }}</td>
+              <td>{{ source.source_type }}</td>
+              <td>{{ source.crawl_frequency }}</td>
+              <td>{{ source.active }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </section>
+      <section>
+        <h2>Review Queue ({{ draft_count }})</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Title</th>
+              <th>Status</th>
+              <th>Priority</th>
+              <th>Score</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for draft in drafts %}
+            <tr>
+              <td>{{ draft.title }}</td>
+              <td>{{ draft.status }}</td>
+              <td>{{ draft.priority }}</td>
+              <td>{{ draft.scores.overall }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </section>
+    </main>
+  </body>
+</html>

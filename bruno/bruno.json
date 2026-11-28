@@ -1,0 +1,9 @@
+{
+  "version": "1",
+  "name": "SK Scout API",
+  "type": "collection",
+  "ignore": [
+    "node_modules",
+    ".git"
+  ]
+}

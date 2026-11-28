@@ -1,0 +1,15 @@
+meta {
+  name: Approve Article
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/admin/articles/{{articleId}}/approve
+  body: none
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{accessToken}}
+}

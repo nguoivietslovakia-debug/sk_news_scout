@@ -1,0 +1,619 @@
+"""Crawler pipeline orchestration service."""
+
+from datetime import datetime, timezone
+from inspect import isawaitable
+from typing import Any
+from uuid import UUID
+
+from loguru import logger
+from tortoise.exceptions import IntegrityError
+from tortoise.transactions import in_transaction
+from uuid_extensions import uuid7
+
+from app.config.constants import DEFAULT_REWRITE_LANGUAGE, CrawlRunStatus, Priority, ProcessedStatus, RawRoutingDecision
+from app.crawler.classifier import ClassificationCategory, ClassificationInput, ClassificationResult, article_classifier
+from app.crawler.extractor import article_extractor
+from app.crawler.image_generator import GeneratedImageResult, image_generator
+from app.crawler.rewriter import ArticleRewriter, RewriteSourceArticle, article_rewriter
+from app.crawler.rss import ArticleCandidate, rss_fetcher
+from app.crawler.scorer import article_scorer
+from app.crawler.url_normalizer import url_normalizer
+from app.models.article import ArticleRaw
+from app.models.source import Source
+from app.repositories.article_repository import ArticleProcessedRepository, ArticleRawRepository
+from app.repositories.category_repository import CategoryRepository
+from app.repositories.crawl_run_repository import CrawlRunRepository
+from app.repositories.generated_image_repository import GeneratedImageRepository
+from app.repositories.source_repository import SourceRepository
+from app.services.llm_usage_service import llm_usage_service
+from app.services.source_image_service import source_image_service
+from app.services.source_schedule_service import source_schedule_service
+
+
+class CrawlerPipelineService:
+    """Run crawl cycles and process articles into review-ready drafts."""
+
+    @staticmethod
+    async def run_crawl_cycle(triggered_by: str = "beat") -> dict[str, Any]:
+        """Run a complete crawl cycle for due sources."""
+        crawl_run = await CrawlRunRepository.create_one(triggered_by=triggered_by)
+        logger.info("Starting crawl cycle {} triggered_by={}", crawl_run.id, triggered_by)
+        stats = {
+            "sources_seen": 0,
+            "sources_due": 0,
+            "candidates": 0,
+            "duplicates": 0,
+            "out_of_scope": 0,
+            "raw_created": 0,
+            "drafted": 0,
+            "rejected": 0,
+            "archived": 0,
+            "human_review": 0,
+            "failed": 0,
+        }
+        try:
+            sources = await SourceRepository.get_active()
+            stats["sources_seen"] = len(sources)
+            logger.info("Crawl cycle {} found {} active sources", crawl_run.id, stats["sources_seen"])
+            now = datetime.now(timezone.utc)
+            raw_article_pairs: list[tuple[ArticleRaw, ClassificationResult]] = []
+            for source in sources:
+                if not source_schedule_service.is_due(source, now):
+                    logger.debug("Crawl cycle {} skipped source {} because it is not due", crawl_run.id, source.id)
+                    continue
+                stats["sources_due"] += 1
+                logger.debug("Crawl cycle {} fetching source {}", crawl_run.id, source.id)
+                source_stats, source_pairs = await CrawlerPipelineService.fetch_source(
+                    source,
+                    str(crawl_run.id),
+                )
+                for key, value in source_stats.items():
+                    stats[key] = stats.get(key, 0) + value
+                logger.info(
+                    "Crawl cycle {} source {} fetch complete: candidates={}, raw_created={}, duplicates={}, out_of_scope={}, failed={}",
+                    crawl_run.id,
+                    source.id,
+                    source_stats.get("candidates", 0),
+                    source_stats.get("raw_created", 0),
+                    source_stats.get("duplicates", 0),
+                    source_stats.get("out_of_scope", 0),
+                    source_stats.get("failed", 0),
+                )
+                raw_article_pairs.extend(source_pairs)
+                await SourceRepository.mark_crawled(source.id, now)
+
+            logger.info("Crawl cycle {} processing {} newly ingested in-scope raw articles", crawl_run.id, len(raw_article_pairs))
+            processing_stats = await CrawlerPipelineService._process_raw_article(raw_article_pairs)
+            for key, value in processing_stats.items():
+                stats[key] = stats.get(key, 0) + value
+            logger.info(
+                "Crawl cycle {} processing complete: drafted={}, rejected={}, archived={}, human_review={}, failed={}",
+                crawl_run.id,
+                processing_stats.get("drafted", 0),
+                processing_stats.get("rejected", 0),
+                processing_stats.get("archived", 0),
+                processing_stats.get("human_review", 0),
+                processing_stats.get("failed", 0),
+            )
+
+            status = CrawlRunStatus.SUCCESS if stats["failed"] == 0 else CrawlRunStatus.PARTIAL_SUCCESS
+            await CrawlRunRepository.finish(crawl_run.id, status, stats)
+            logger.info("Crawl cycle {} finished with status {} and stats {}", crawl_run.id, status.value, stats)
+            return {"crawl_run_id": str(crawl_run.id), "stats": stats}
+        except Exception as exc:
+            logger.exception("Crawl cycle {} failed", crawl_run.id)
+            await CrawlRunRepository.finish(crawl_run.id, CrawlRunStatus.FAILED, stats, str(exc))
+            raise
+
+    @staticmethod
+    async def fetch_source(
+        source: Source,
+        crawl_run_id: str,
+    ) -> tuple[dict[str, int], list[tuple[ArticleRaw, ClassificationResult]]]:
+        """Fetch one source, classify candidates, and return only in-scope raw articles.
+
+        Classification is applied immediately after extraction and before any raw
+        persistence. Only candidates that are classified as in-scope (mapped to at
+        least one active editorial category) are stored in ``articles_raw``. Out-of-scope
+        candidates are counted but never persisted.
+        """
+        stats: dict[str, int] = {
+            "candidates": 0,
+            "duplicates": 0,
+            "out_of_scope": 0,
+            "raw_created": 0,
+            "drafted": 0,
+            "rejected": 0,
+            "archived": 0,
+            "human_review": 0,
+            "failed": 0,
+        }
+        raw_article_pairs: list[tuple[ArticleRaw, ClassificationResult]] = []
+        try:
+            candidates = await CrawlerPipelineService._fetch_candidates(source)
+            stats["candidates"] = len(candidates)
+            logger.debug(
+                "Crawl run {} fetched {} candidates from source {}",
+                crawl_run_id,
+                stats["candidates"],
+                source.id,
+            )
+
+            # ----------------------------------------------------------------
+            # Phase 1: Deduplicate and extract (before any classification)
+            # ----------------------------------------------------------------
+            extraction_queue: list[tuple[ArticleCandidate, str, str, Any, UUID]] = []
+            for candidate in candidates:
+                try:
+                    normalized_url = url_normalizer.normalize(candidate.url)
+                    url_hash = url_normalizer.hash_url(normalized_url)
+                    if await ArticleRawRepository.exists_by_url_hash(url_hash):
+                        stats["duplicates"] += 1
+                        logger.debug("Crawl run {} skipped duplicate candidate {}", crawl_run_id, candidate.url)
+                        continue
+                    extracted = await article_extractor.extract(
+                        normalized_url,
+                        fallback_title=candidate.title,
+                        fallback_summary=candidate.summary,
+                    )
+                    pre_id = uuid7()
+                    extraction_queue.append((candidate, normalized_url, url_hash, extracted, pre_id))
+                except Exception:
+                    logger.exception("Failed to extract candidate {}", candidate.url)
+                    stats["failed"] += 1
+
+            if not extraction_queue:
+                return stats, raw_article_pairs
+
+            # ----------------------------------------------------------------
+            # Phase 2: Fetch active categories (controls classification scope)
+            # ----------------------------------------------------------------
+            active_categories = await CategoryRepository.get_active()
+            if not active_categories:
+                logger.warning(
+                    "Crawl run {} source {} has no active categories; dropping {} extracted candidates as out_of_scope",
+                    crawl_run_id,
+                    source.id,
+                    len(extraction_queue),
+                )
+                stats["out_of_scope"] += len(extraction_queue)
+                return stats, raw_article_pairs
+
+            classification_categories = [
+                ClassificationCategory(slug=category.slug, label_vi=category.label_vi)
+                for category in active_categories
+            ]
+
+            # ----------------------------------------------------------------
+            # Phase 3: Batch classify extracted candidates (before persistence)
+            # ----------------------------------------------------------------
+            classification_inputs = [
+                ClassificationInput(
+                    raw_article_id=str(pre_id),
+                    title=candidate.title or "",
+                    text=extracted.text or "",
+                )
+                for candidate, _url, _hash, extracted, pre_id in extraction_queue
+            ]
+            try:
+                classification_batch = await article_classifier.classify(
+                    classification_inputs,
+                    classification_categories,
+                    correlation_id=uuid7(),
+                )
+            except Exception:
+                logger.exception("Failed to classify candidates for crawl run {} source {}", crawl_run_id, source.id)
+                stats["failed"] += len(extraction_queue)
+                return stats, raw_article_pairs
+
+            classification_by_id = {item.raw_article_id: item for item in classification_batch.items}
+
+            # ----------------------------------------------------------------
+            # Phase 4: Persist only in-scope candidates
+            # ----------------------------------------------------------------
+            for candidate, normalized_url, url_hash, extracted, pre_id in extraction_queue:
+                pre_id_str = str(pre_id)
+                classification = classification_by_id.get(pre_id_str)
+                if classification is None:
+                    logger.warning(
+                        "Crawl run {} classifier omitted candidate pre_id={}",
+                        crawl_run_id,
+                        pre_id_str,
+                    )
+                    stats["failed"] += 1
+                    continue
+                if classification.is_rejected:
+                    logger.debug(
+                        "Crawl run {} candidate {} classified out-of-scope; not persisted",
+                        crawl_run_id,
+                        normalized_url,
+                    )
+                    stats["out_of_scope"] += 1
+                    continue
+                # In-scope: persist the raw article
+                try:
+                    raw_article = await ArticleRawRepository.create_one(
+                        {
+                            "id": pre_id,
+                            "source_id": source.id,
+                            "original_url": normalized_url,
+                            "url_hash": url_hash,
+                            "title_original": extracted.title or candidate.title,
+                            "text_original": extracted.text,
+                            "raw_html": extracted.raw_html,
+                            "source_categories": extracted.source_categories,
+                            "source_tags": extracted.source_tags,
+                            "metadata_extracted_at": datetime.now(timezone.utc),
+                            "language": source.language,
+                            "published_at": extracted.published_at or candidate.published_at,
+                            "crawl_run_id": crawl_run_id,
+                        }
+                    )
+                    await source_image_service.store_candidates(raw_article.id, source.id, extracted.image_candidates)
+                    stats["raw_created"] += 1
+                    raw_article_pairs.append((raw_article, classification))
+                    logger.debug(
+                        "Crawl run {} persisted in-scope raw article {} from {}",
+                        crawl_run_id,
+                        raw_article.id,
+                        normalized_url,
+                    )
+                except IntegrityError as exc:
+                    if CrawlerPipelineService._is_duplicate_url_hash_error(exc):
+                        stats["duplicates"] += 1
+                        logger.info(
+                            "Crawl run {} candidate {} became duplicate during raw insert; skipping",
+                            crawl_run_id,
+                            normalized_url,
+                        )
+                        continue
+                    logger.exception("Failed to persist candidate {}", normalized_url)
+                    stats["failed"] += 1
+                except Exception:
+                    logger.exception("Failed to persist candidate {}", normalized_url)
+                    stats["failed"] += 1
+
+        except Exception:
+            logger.exception("Failed to fetch source {}", source.url)
+            stats["failed"] += 1
+        return stats, raw_article_pairs
+
+    @staticmethod
+    async def _fetch_candidates(source: Source) -> list[ArticleCandidate]:
+        """Fetch article candidates according to source type."""
+        if source.source_type.value == "rss":
+            return await rss_fetcher.fetch(source.url)
+        logger.warning("Source type {} is scaffolded but not fully implemented", source.source_type)
+        return []
+
+    @staticmethod
+    def _is_duplicate_url_hash_error(exc: IntegrityError) -> bool:
+        """Return whether an integrity error is the raw URL hash uniqueness race."""
+        error_text = str(exc)
+        return "articles_raw_url_hash_key" in error_text or "url_hash" in error_text
+
+    @staticmethod
+    async def _process_raw_article(
+        raw_article_pairs: list[tuple[ArticleRaw, ClassificationResult]],
+    ) -> dict[str, int]:
+        """Create grouped AI drafts from pre-classified in-scope raw articles.
+
+        Classification has already been applied during ingestion (in ``fetch_source``).
+        This method receives (raw_article, classification) pairs and groups them by
+        editorial category before creating one processed draft per category group.
+        """
+        stats = {"drafted": 0, "rejected": 0, "archived": 0, "human_review": 0, "failed": 0}
+        if not raw_article_pairs:
+            logger.debug("Skipping raw article processing because the batch is empty")
+            return stats
+
+        logger.info("Processing {} pre-classified raw articles into grouped drafts", len(raw_article_pairs))
+        grouped_articles: dict[str, list[dict[str, Any]]] = {}
+        for raw_article, classification in raw_article_pairs:
+            source = await CrawlerPipelineService._get_raw_source(raw_article)
+            scores = article_scorer.score(source.trust_score, raw_article.published_at, classification)
+            routing_score = scores["vietnam_relevance"]
+            decision = article_scorer.route(routing_score)
+
+            # Persist routing decision and score to raw article for auditability (VAL-ROUTING-007)
+            await ArticleRawRepository.update(
+                raw_article.id,
+                {
+                    "routing_decision": decision,
+                    "routing_score": routing_score,
+                    "routing_score_payload": scores,
+                },
+            )
+
+            if decision != RawRoutingDecision.GENERATE_DRAFT:
+                logger.debug(
+                    "Raw article {} routed {} (vietnam_relevance={:.2f}); not eligible for rewrite",
+                    raw_article.id,
+                    decision.value,
+                    routing_score,
+                )
+                if decision == RawRoutingDecision.REJECT:
+                    stats["rejected"] += 1
+                elif decision == RawRoutingDecision.ARCHIVE:
+                    stats["archived"] += 1
+                elif decision == RawRoutingDecision.HUMAN_REVIEW:
+                    stats["human_review"] += 1
+                continue
+
+            logger.debug(
+                "Raw article {} routed generate_draft (vietnam_relevance={:.2f}); eligible for rewrite",
+                raw_article.id,
+                routing_score,
+            )
+            article_context = {
+                "raw_article": raw_article,
+                "classification": classification,
+                "scores": scores,
+                "source": source,
+            }
+            for category in classification.categories:
+                grouped_articles.setdefault(category, []).append(article_context)
+
+        # Track which raw article IDs were successfully linked to a processed draft.
+        # Used to record explicit failure evidence for raws whose every category group
+        # rewrite attempt failed (VAL-ROUTING-009, VAL-CROSS-002).
+        successfully_linked_raw_ids: set[str] = set()
+
+        for category, article_contexts in grouped_articles.items():
+            raw_articles_in_group = [ctx["raw_article"] for ctx in article_contexts]
+            try:
+                logger.debug("Creating grouped draft for category {} with {} raw articles", category, len(article_contexts))
+                await CrawlerPipelineService._create_grouped_draft(category, article_contexts)
+                stats["drafted"] += 1
+                for raw_article in raw_articles_in_group:
+                    successfully_linked_raw_ids.add(str(raw_article.id))
+            except Exception as exc:
+                logger.exception("Failed to create grouped draft for category {}", category)
+                stats["failed"] += 1
+                # Record explicit rewrite failure reason on each raw that is not yet
+                # covered by a successful processed-article link from another category group.
+                failure_reason = f"Rewrite failed for category group '{category}': {type(exc).__name__}: {exc}"
+                for raw_article in raw_articles_in_group:
+                    if str(raw_article.id) not in successfully_linked_raw_ids:
+                        try:
+                            await ArticleRawRepository.update(
+                                raw_article.id,
+                                {"rewrite_failure_reason": failure_reason},
+                            )
+                            logger.warning(
+                                "Recorded rewrite failure for raw article {} (category={}): {}",
+                                raw_article.id,
+                                category,
+                                failure_reason,
+                            )
+                        except Exception:
+                            logger.exception(
+                                "Failed to record rewrite failure reason for raw article {} (category={})",
+                                raw_article.id,
+                                category,
+                            )
+
+        # Cleanup: clear stale rewrite_failure_reason for any raw that ended up
+        # successfully linked via a later category group.  When a multi-category
+        # raw's first group fails and writes failure_reason, a subsequent
+        # successful group must clear that stale reason so the raw has exactly
+        # one terminal outcome (success), not both a link and a stale error.
+        for raw_id in successfully_linked_raw_ids:
+            try:
+                await ArticleRawRepository.update(
+                    raw_id,
+                    {"rewrite_failure_reason": None},
+                )
+                logger.debug(
+                    "Cleared stale rewrite_failure_reason for successfully linked raw article {}",
+                    raw_id,
+                )
+            except Exception:
+                logger.exception(
+                    "Failed to clear rewrite_failure_reason for raw article {}",
+                    raw_id,
+                )
+
+        return stats
+
+    @staticmethod
+    async def _create_grouped_draft(category: str, article_contexts: list[dict[str, Any]]) -> None:
+        """Create one processed draft for a category group."""
+        classifications = [context["classification"] for context in article_contexts]
+        raw_articles = [context["raw_article"] for context in article_contexts]
+        logger.info(
+            "Building grouped draft for category {} from {} raw articles",
+            category,
+            len(raw_articles),
+        )
+        priority = CrawlerPipelineService._max_priority([classification.priority for classification in classifications])
+        tags = sorted({tag for classification in classifications for tag in classification.tags})[:10]
+        flags = sorted({flag for classification in classifications for flag in classification.flags})
+        scores = CrawlerPipelineService._aggregate_scores([context["scores"] for context in article_contexts])
+        logger.info(
+            "Grouped draft category {} aggregated metadata: priority={}, tags={}, flags={}, overall_score={}",
+            category,
+            priority.value if hasattr(priority, "value") else priority,
+            tags,
+            flags,
+            scores.get("overall", 0),
+        )
+
+        logger.info("Grouped draft category {} collecting source images", category)
+        source_images = await CrawlerPipelineService._source_image_snapshot(raw_articles)
+        logger.info(
+            "Grouped draft category {} collected {} source images",
+            category,
+            len(source_images),
+        )
+
+        source_articles = [
+            RewriteSourceArticle(
+                title=raw_article.title_original,
+                text=raw_article.text_original,
+                source_url=raw_article.original_url,
+                language=(
+                    raw_article.language.value
+                    if hasattr(raw_article.language, "value")
+                    else str(raw_article.language)
+                ),
+                published_at=raw_article.published_at.isoformat() if raw_article.published_at else "",
+            )
+            for raw_article in raw_articles
+        ]
+        correlation_id = uuid7()
+        logger.info("Grouped draft category {} starting rewrite pass", category)
+        rewritten = await article_rewriter.rewrite(
+            title=f"{category} catch-up",
+            text="\n\n".join(raw_article.text_original for raw_article in raw_articles),
+            source_url=raw_articles[0].original_url,
+            categories=[category],
+            priority=priority,
+            output_language=DEFAULT_REWRITE_LANGUAGE,
+            source_articles=source_articles,
+            request_image_prompt=not source_images,
+            correlation_id=correlation_id,
+        )
+        slug = article_rewriter.make_slug(rewritten.title)
+        article_id = uuid7()
+        generated_image: GeneratedImageResult | None = None
+        logger.info(
+            "Grouped draft category {} rewrite complete: title={}, slug={}, image_prompt_requested={}",
+            category,
+            rewritten.title,
+            slug,
+            not source_images,
+        )
+        if not source_images:
+            logger.info("Grouped draft category {} starting image generation", category)
+            generated_image = await image_generator.generate_image(
+                rewritten.image_prompt or "",
+                article_id,
+                correlation_id=correlation_id,
+            )
+            source_images = [generated_image.source_image_snapshot()]
+            logger.info(
+                "Grouped draft category {} image generation complete: generated_image_id={}",
+                category,
+                generated_image.id,
+            )
+
+        publish_recommendation = ArticleRewriter.normalize_publish_recommendation(
+            getattr(rewritten, "publish_recommendation", None),
+        )
+        needs_human_review = publish_recommendation != "publish"
+        status = ProcessedStatus.APPROVED if publish_recommendation == "publish" else ProcessedStatus.DRAFT
+        if needs_human_review:
+            flags = sorted(set(flags) | {"needs_review"})
+        else:
+            flags = sorted(flag for flag in flags if flag != "needs_review")
+
+        images_generated = generated_image.historical_metadata() if generated_image else {}
+        try:
+            logger.info("Grouped draft category {} persisting processed article {}", category, article_id)
+            async with in_transaction() as connection:
+                article = await ArticleProcessedRepository.create_one(
+                    {
+                        "id": article_id,
+                        "language": DEFAULT_REWRITE_LANGUAGE,
+                        "title": rewritten.title,
+                        "summary": rewritten.summary,
+                        "content": rewritten.content,
+                        "images_generated": images_generated,
+                        "source_images": source_images,
+                        "categories": [category],
+                        "tags": rewritten.tags or tags,
+                        "priority": priority,
+                        "needs_human_review": needs_human_review,
+                        "status": status,
+                        "slug": slug,
+                        "scores": scores,
+                        "seo_title": rewritten.seo_title or rewritten.title,
+                        "seo_description": rewritten.seo_description or rewritten.summary,
+                        "flags": flags,
+                        "recommendation_what_happened": getattr(rewritten, "what_happened", ""),
+                        "recommendation_impact": getattr(rewritten, "impact_to_vietnamese_in_slovakia", ""),
+                        "recommendation_publish": publish_recommendation,
+                        "recommendation_reason": getattr(rewritten, "recommendation_reason", ""),
+                    },
+                    using_db=connection,
+                )
+                logger.debug(
+                    "Grouped draft category {} created processed article {} and linking {} raw articles",
+                    category,
+                    article.id,
+                    len(raw_articles),
+                )
+                if generated_image:
+                    await GeneratedImageRepository.create_one(
+                        generated_image.database_payload(article.id),
+                        using_db=connection,
+                    )
+                for index, raw_article in enumerate(raw_articles):
+                    source_role = "primary" if index == 0 else "supporting"
+                    await ArticleProcessedRepository.link_raw(
+                        article.id,
+                        raw_article.id,
+                        source_role=source_role,
+                        using_db=connection,
+                    )
+        except Exception as e:
+            logger.error("Grouped draft category {} failed during persistence: {}", category, str(e))
+            if generated_image:
+                await image_generator.delete_file(generated_image.local_path)
+            raise
+
+        await llm_usage_service.link_correlation(correlation_id, article.id)
+        logger.info(
+            "Grouped draft category {} completed successfully: processed_article_id={}, raw_count={}",
+            category,
+            article.id,
+            len(raw_articles),
+        )
+
+    @staticmethod
+    async def _get_raw_source(raw_article: ArticleRaw) -> Source:
+        """Return the source for a raw article in ORM and test contexts."""
+        source = raw_article.source
+        if isawaitable(source):
+            return await source
+        return source
+
+    @staticmethod
+    async def _source_image_snapshot(raw_articles: list[ArticleRaw]) -> list[dict[str, Any]]:
+        """Return verified source images with one cover selected from primary-first order."""
+        images: list[dict[str, Any]] = []
+        for raw_article in raw_articles:
+            for image in await ArticleRawRepository.get_images(raw_article.id):
+                serialized = source_image_service.serialize(image)
+                serialized["raw_article_id"] = str(raw_article.id)
+                serialized["image_origin"] = "source"
+                serialized["is_cover"] = len(images) == 0
+                images.append(serialized)
+        return images
+
+    @staticmethod
+    def _max_priority(priorities: list[Priority]) -> Priority:
+        """Return the highest editorial priority from a list."""
+        priority_rank = {
+            Priority.LOW: 0,
+            Priority.MEDIUM: 1,
+            Priority.HIGH: 2,
+            Priority.HOT_NEWS: 3,
+        }
+        return max(priorities, key=lambda priority: priority_rank[priority]) if priorities else Priority.MEDIUM
+
+    @staticmethod
+    def _aggregate_scores(score_items: list[dict[str, float]]) -> dict[str, float]:
+        """Average score components for a grouped draft."""
+        if not score_items:
+            return {}
+        keys = sorted({key for scores in score_items for key in scores})
+        aggregated = {
+            key: round(sum(float(scores.get(key, 0.0)) for scores in score_items) / len(score_items), 2)
+            for key in keys
+        }
+        aggregated["source_count"] = float(len(score_items))
+        return aggregated
+
+crawler_pipeline_service = CrawlerPipelineService()

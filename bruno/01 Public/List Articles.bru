@@ -1,0 +1,11 @@
+meta {
+  name: List Articles
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/v1/articles?page=1&size=20&date=2026-06-09&have_image=true
+  body: none
+  auth: none
+}

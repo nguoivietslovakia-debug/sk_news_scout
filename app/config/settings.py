@@ -1,0 +1,147 @@
+"""
+Runtime settings for the AI newsroom crawler.
+
+All secrets must be supplied through environment variables.
+"""
+
+from functools import lru_cache
+from typing import Optional
+from urllib.parse import ParseResult, quote, unquote, urlparse
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Environment-driven application settings."""
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    app_env: str = Field(default="local", alias="APP_ENV")
+    log_level: str = Field(default="INFO", alias="LOG_LEVEL")
+
+    database_url: Optional[str] = Field(default=None, alias="DATABASE_URL")
+    db_default_host: str = Field(default="localhost", alias="DB_DEFAULT_HOST")
+    db_default_port: int = Field(default=5432, alias="DB_DEFAULT_PORT")
+    db_default_user: str = Field(default="sk_scout", alias="DB_DEFAULT_USER")
+    db_default_password: str = Field(default="sk_scout", alias="DB_DEFAULT_PASSWORD")
+    db_default_database: str = Field(default="sk_scout", alias="DB_DEFAULT_DATABASE")
+    db_ssl: Optional[bool] = Field(default=None, alias="DB_SSL")
+    db_statement_cache_size: Optional[int] = Field(default=None, alias="DB_STATEMENT_CACHE_SIZE")
+    db_manage_database: bool = Field(default=True, alias="DB_MANAGE_DATABASE")
+
+    redis_url: str = Field(default="redis://localhost:6379/0", alias="REDIS_URL")
+    openai_api_key: Optional[str] = Field(default=None, alias="OPENAI_API_KEY")
+    gemini_api_key: Optional[str] = Field(default=None, alias="GEMINI_API_KEY")
+    media_root: str = Field(default="media", alias="MEDIA_ROOT")
+    media_public_prefix: str = Field(default="/media", alias="MEDIA_PUBLIC_PREFIX")
+    source_image_max_bytes: int = Field(default=10_000_000, alias="SOURCE_IMAGE_MAX_BYTES")
+    source_image_max_per_article: int = Field(default=12, alias="SOURCE_IMAGE_MAX_PER_ARTICLE")
+    metadata_backfill_batch_size: int = Field(default=25, alias="METADATA_BACKFILL_BATCH_SIZE")
+    jwt_secret: str = Field(default="change-me", alias="JWT_SECRET")
+    monthly_budget_usd: float = Field(default=50.0, alias="MONTHLY_BUDGET_USD")
+    admin_ui_origins: list[str] = Field(default=["http://staging.nguoiviet.sk:5173","http://localhost:5173", "http://46.62.174.202:5173"], alias="ADMIN_UI_ORIGINS")
+
+    @field_validator("admin_ui_origins", mode="before")
+    @classmethod
+    def parse_admin_ui_origins(cls, value: object) -> list[str]:
+        """Allow comma-separated CORS origins in the environment."""
+        if value in (None, ""):
+            return ["http://localhost:5173"]
+        if isinstance(value, str):
+            return [item.strip() for item in value.split(",") if item.strip()]
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        return ["http://localhost:5173"]
+
+    @property
+    def _parsed_database_url(self) -> Optional[ParseResult]:
+        """Return parsed DATABASE_URL when configured."""
+        if not self.database_url:
+            return None
+        return urlparse(self.database_url)
+
+    @property
+    def database_host(self) -> str:
+        """Return the configured PostgreSQL host."""
+        parsed_url = self._parsed_database_url
+        return parsed_url.hostname if parsed_url and parsed_url.hostname else self.db_default_host
+
+    @property
+    def database_port(self) -> int:
+        """Return the configured PostgreSQL port."""
+        parsed_url = self._parsed_database_url
+        if parsed_url and parsed_url.port:
+            return parsed_url.port
+        return self.db_default_port
+
+    @property
+    def database_user(self) -> str:
+        """Return the configured PostgreSQL user."""
+        parsed_url = self._parsed_database_url
+        if parsed_url and parsed_url.username:
+            return unquote(parsed_url.username)
+        return self.db_default_user
+
+    @property
+    def database_password(self) -> str:
+        """Return the configured PostgreSQL password."""
+        parsed_url = self._parsed_database_url
+        if parsed_url and parsed_url.password:
+            return unquote(parsed_url.password)
+        return self.db_default_password
+
+    @property
+    def database_name(self) -> str:
+        """Return the configured PostgreSQL database name."""
+        parsed_url = self._parsed_database_url
+        if parsed_url and parsed_url.path and parsed_url.path != "/":
+            return unquote(parsed_url.path.lstrip("/"))
+        return self.db_default_database
+
+    @property
+    def uses_managed_postgres(self) -> bool:
+        """Return whether the configured host looks like a managed PostgreSQL service."""
+        return "supabase" in self.database_host.lower()
+
+    @property
+    def use_database_ssl(self) -> bool:
+        """Return whether asyncpg should require SSL for database connections."""
+        if self.db_ssl is not None:
+            return self.db_ssl
+        return self.uses_managed_postgres
+
+    @property
+    def database_statement_cache_size(self) -> Optional[int]:
+        """Return asyncpg statement cache size for the configured database."""
+        if self.db_statement_cache_size is not None:
+            return self.db_statement_cache_size
+        if self.uses_managed_postgres or self.database_port == 6543:
+            return 0
+        return None
+
+    @property
+    def should_manage_database(self) -> bool:
+        """Return whether setup scripts should create the PostgreSQL database."""
+        return self.db_manage_database and not self.uses_managed_postgres
+
+    @property
+    def postgres_dsn(self) -> str:
+        """Return asyncpg-compatible PostgreSQL connection URL."""
+        user = quote(self.database_user)
+        password = quote(self.database_password)
+        database = quote(self.database_name)
+        return (
+            "postgres://"
+            f"{user}:{password}"
+            f"@{self.database_host}:{self.database_port}/{database}"
+        )
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return cached application settings."""
+    return Settings()
+
+
+settings = get_settings()

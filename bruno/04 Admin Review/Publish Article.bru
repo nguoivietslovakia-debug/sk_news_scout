@@ -1,0 +1,15 @@
+meta {
+  name: Publish Article
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{baseUrl}}/admin/articles/{{articleId}}/publish
+  body: none
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{accessToken}}
+}
