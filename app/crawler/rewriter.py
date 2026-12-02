@@ -134,7 +134,8 @@ class ArticleRewriter:
         source_urls = [article.source_url for article in source_articles] if source_articles else [source_url]
         parsed = self._ensure_source_citations(parsed, source_urls)
         if request_image_prompt and not (parsed.image_prompt or "").strip():
-            raise RewriteError("OpenAI did not return the required image prompt")
+            # Audit 2026-12: do not throw away a finished rewrite for a missing prompt.
+            parsed.image_prompt = f"Neutral editorial illustration, no text, no logos, no real persons: {parsed.title}"
         if not request_image_prompt:
             parsed.image_prompt = None
         usage = completion.usage

@@ -577,17 +577,18 @@ class CrawlerPipelineService:
                     correlation_id=correlation_id,
                 )
                 source_images = [generated_image.source_image_snapshot()]
+                logger.info(
+                    "Grouped draft category {} image generation complete: generated_image_id={}",
+                    category,
+                    generated_image.id,
+                )
             except Exception:
                 # Do not lose the whole draft because the illustration failed;
                 # the editor (or the WordPress category default) supplies an image.
                 logger.exception("Image generation failed for category {}; continuing without image", category)
                 generated_image = None
                 source_images = []
-            logger.info(
-                "Grouped draft category {} image generation complete: generated_image_id={}",
-                category,
-                generated_image.id,
-            )
+                flags = sorted(set(flags) | {"no_image"})
 
         verification = await article_verifier.verify(
             title=rewritten.title,
