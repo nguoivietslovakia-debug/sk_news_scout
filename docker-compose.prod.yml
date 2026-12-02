@@ -1,0 +1,66 @@
+# Production stack (audit 2026-12). Differences from docker-compose.yml:
+# - no ports published except 80/443 on Caddy (Postgres, Redis, API stay internal)
+# - admin is a static production build behind HTTPS, not the Vite dev server
+# - code is baked into images (no bind-mount of the source tree)
+#
+# Usage:
+#   cp .env.example .env   # fill secrets, APP_ENV=production, SCOUT_DOMAIN, ADMIN_ALLOWED_IPS
+#   docker compose -f docker-compose.prod.yml up -d --build
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_DEFAULT_DATABASE:-sk_scout}
+      POSTGRES_USER: ${DB_DEFAULT_USER:-sk_scout}
+      POSTGRES_PASSWORD: ${DB_DEFAULT_PASSWORD:?set DB_DEFAULT_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+
+  app: &app
+    build: .
+    restart: unless-stopped
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips="*"
+    env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379/1
+      DB_DEFAULT_HOST: postgres
+    volumes:
+      - ./media:/app/media
+      - ./logs:/app/logs
+    depends_on: [postgres, redis]
+
+  worker:
+    <<: *app
+    command: celery -A app.workers.celery_app worker --loglevel=INFO --concurrency=2
+
+  beat:
+    <<: *app
+    command: celery -A app.workers.celery_app beat --loglevel=INFO --schedule /tmp/celerybeat-schedule
+
+  caddy:
+    build:
+      context: .
+      dockerfile: deploy/admin.Dockerfile
+      args:
+        VITE_API_BASE_URL: https://${SCOUT_DOMAIN:?set SCOUT_DOMAIN}
+    restart: unless-stopped
+    environment:
+      SCOUT_DOMAIN: ${SCOUT_DOMAIN}
+      ADMIN_ALLOWED_IPS: ${ADMIN_ALLOWED_IPS:?set ADMIN_ALLOWED_IPS (space-separated IPs/CIDRs)}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [app]
+
+volumes:
+  postgres_data:
+  caddy_data:
+  caddy_config:

@@ -14,6 +14,10 @@ MAX_SOURCE_METADATA_ITEMS = 30
 MIN_ARTICLE_TEXT_CHARS = 400
 
 
+class ShortTextError(ValueError):
+    """Extracted text is a teaser only (paywall or JavaScript-rendered page)."""
+
+
 class SourceImageCandidate(BaseModel):
     """Unverified source image discovered in article metadata or content."""
 
@@ -62,7 +66,7 @@ class ArticleExtractor:
         text = text or fallback_summary
         if len(text) < MIN_ARTICLE_TEXT_CHARS:
             # Paywalled or JS-only pages yield a teaser; refuse to rewrite a teaser.
-            raise ValueError(f"Extracted text too short ({len(text)} chars) - paywall or JS-rendered page: {url}")
+            raise ShortTextError(f"Extracted text too short ({len(text)} chars) - paywall or JS-rendered page: {url}")
         source_categories, source_tags = ArticleExtractor._extract_source_metadata(soup)
         text = ArticleExtractor.prepend_source_metadata(text, source_categories, source_tags)
         return ExtractedArticle(

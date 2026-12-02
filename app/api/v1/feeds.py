@@ -19,7 +19,7 @@ async def slovakia_hom_nay() -> JSONResponse:
     """Return top recent public items for the Slovakia Today feed."""
     cutoff = datetime.now(timezone.utc) - timedelta(hours=48)
     rows = await ArticleProcessed.filter(
-        status__in=ArticleProcessedRepository.PUBLIC_STATUSES,
+        status__in=ArticleProcessedRepository.public_statuses(),
         created_at__gte=cutoff,
     ).order_by("-published_at", "-created_at").limit(30)
     rows = sorted(rows, key=lambda row: row.scores.get("overall", 0), reverse=True)
@@ -31,7 +31,7 @@ async def slovakia_hom_nay() -> JSONResponse:
 async def ticker() -> JSONResponse:
     """Return high/hot items for the header ticker."""
     rows = await ArticleProcessed.filter(
-        status__in=ArticleProcessedRepository.PUBLIC_STATUSES,
+        status__in=ArticleProcessedRepository.public_statuses(),
         priority__in=[Priority.HIGH, Priority.HOT_NEWS],
     ).order_by("-published_at", "-created_at").limit(8)
     data = [await article_serializer.serialize_processed(row) for row in rows]

@@ -13,7 +13,7 @@ from uuid_extensions import uuid7
 from app.config.constants import DEFAULT_REWRITE_LANGUAGE, CrawlRunStatus, Priority, ProcessedStatus, RawRoutingDecision
 from app.crawler.clustering import event_clusterer, is_repeat_of_recent
 from app.crawler.classifier import ClassificationCategory, ClassificationInput, ClassificationResult, article_classifier
-from app.crawler.extractor import article_extractor
+from app.crawler.extractor import ShortTextError, article_extractor
 from app.crawler.image_generator import GeneratedImageResult, image_generator
 from app.crawler.rewriter import ArticleRewriter, RewriteSourceArticle, article_rewriter
 from app.crawler.rss import ArticleCandidate, SourceConfig, listing_page_fetcher, rss_fetcher, sitemap_fetcher
@@ -21,13 +21,15 @@ from app.config.settings import settings
 from app.crawler.scorer import article_scorer
 from app.crawler.url_normalizer import url_normalizer
 from app.crawler.verifier import article_verifier
-from app.models.article import ArticleRaw
+from app.models.article import ArticleProcessed, ArticleRaw
 from app.models.source import Source
 from app.repositories.article_repository import ArticleProcessedRepository, ArticleRawRepository
+from app.repositories.budget_repository import BudgetRepository
 from app.repositories.category_repository import CategoryRepository
 from app.repositories.crawl_run_repository import CrawlRunRepository
 from app.repositories.generated_image_repository import GeneratedImageRepository
 from app.repositories.source_repository import SourceRepository
+from app.services.alert_service import build_run_digest, send_alert
 from app.services.llm_usage_service import llm_usage_service
 from app.services.source_image_service import source_image_service
 from app.services.source_schedule_service import source_schedule_service
@@ -54,7 +56,18 @@ class CrawlerPipelineService:
             "human_review": 0,
             "failed": 0,
         }
+        warnings: list[str] = []
         try:
+            # Audit 2026-12: MONTHLY_BUDGET_USD was only displayed, never enforced.
+            month = datetime.now(timezone.utc).strftime("%Y-%m")
+            budget = await BudgetRepository.get_month_summary(month, settings.monthly_budget_usd)
+            if budget.spent_usd >= settings.monthly_budget_usd * settings.budget_stop_ratio:
+                message = f"AI budget reached ({budget.spent_usd:.2f} / {settings.monthly_budget_usd:.2f} USD); crawl skipped"
+                logger.warning(message)
+                await CrawlRunRepository.finish(crawl_run.id, CrawlRunStatus.FAILED, stats, message)
+                await send_alert(f"SK Scout POZOR: {message}")
+                return {"crawl_run_id": str(crawl_run.id), "stats": stats, "skipped": "budget"}
+
             sources = await SourceRepository.get_active()
             stats["sources_seen"] = len(sources)
             logger.info("Crawl cycle {} found {} active sources", crawl_run.id, stats["sources_seen"])
@@ -72,6 +85,10 @@ class CrawlerPipelineService:
                 )
                 for key, value in source_stats.items():
                     stats[key] = stats.get(key, 0) + value
+                if source_stats.get("candidates", 0) == 0:
+                    warnings.append(f"zdroj '{source.name}' nevrátil nič")
+                elif source_stats.get("failed", 0) >= source_stats.get("candidates", 0):
+                    warnings.append(f"zdroj '{source.name}': všetky položky zlyhali")
                 logger.info(
                     "Crawl cycle {} source {} fetch complete: candidates={}, raw_created={}, duplicates={}, out_of_scope={}, failed={}",
                     crawl_run.id,
@@ -102,10 +119,15 @@ class CrawlerPipelineService:
             status = CrawlRunStatus.SUCCESS if stats["failed"] == 0 else CrawlRunStatus.PARTIAL_SUCCESS
             await CrawlRunRepository.finish(crawl_run.id, status, stats)
             logger.info("Crawl cycle {} finished with status {} and stats {}", crawl_run.id, status.value, stats)
+            if stats["sources_due"]:
+                waiting = await ArticleProcessed.filter(status=ProcessedStatus.DRAFT, needs_human_review=True).count()
+                message, _is_alert = build_run_digest(stats, warnings, waiting)
+                await send_alert(message)
             return {"crawl_run_id": str(crawl_run.id), "stats": stats}
         except Exception as exc:
             logger.exception("Crawl cycle {} failed", crawl_run.id)
             await CrawlRunRepository.finish(crawl_run.id, CrawlRunStatus.FAILED, stats, str(exc))
+            await send_alert(f"SK Scout POZOR: beh zlyhal ({type(exc).__name__})")
             raise
 
     @staticmethod
@@ -161,6 +183,9 @@ class CrawlerPipelineService:
                     )
                     pre_id = uuid7()
                     extraction_queue.append((candidate, normalized_url, url_hash, extracted, pre_id))
+                except ShortTextError as exc:
+                    logger.info("Skipping teaser-only candidate: {}", exc)
+                    stats["paywall"] = stats.get("paywall", 0) + 1
                 except Exception:
                     logger.exception("Failed to extract candidate {}", candidate.url)
                     stats["failed"] += 1

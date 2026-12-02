@@ -87,6 +87,15 @@ class ArticleProcessedRepository:
     PUBLIC_STATUSES = [ProcessedStatus.APPROVED, ProcessedStatus.PUBLISHED]
 
     @staticmethod
+    def public_statuses() -> list[ProcessedStatus]:
+        """Statuses visible on the public API (PUBLIC_INCLUDE_APPROVED controls `approved`)."""
+        from app.config.settings import settings
+
+        if settings.public_include_approved:
+            return [ProcessedStatus.APPROVED, ProcessedStatus.PUBLISHED]
+        return [ProcessedStatus.PUBLISHED]
+
+    @staticmethod
     async def create_one(
         data: dict[str, Any],
         using_db: BaseDBAsyncClient | None = None,
@@ -120,7 +129,7 @@ class ArticleProcessedRepository:
         """Return one article by slug."""
         query = ArticleProcessed.filter(slug=slug)
         if public_only:
-            query = query.filter(status__in=ArticleProcessedRepository.PUBLIC_STATUSES)
+            query = query.filter(status__in=ArticleProcessedRepository.public_statuses())
         return await query.first()
 
     @staticmethod
@@ -137,7 +146,7 @@ class ArticleProcessedRepository:
         """Return filtered processed articles."""
         query = ArticleProcessed.all()
         if public_only:
-            query = query.filter(status__in=ArticleProcessedRepository.PUBLIC_STATUSES)
+            query = query.filter(status__in=ArticleProcessedRepository.public_statuses())
         if status is not None:
             query = query.filter(status=status)
         if category:
@@ -159,7 +168,7 @@ class ArticleProcessedRepository:
     @staticmethod
     async def get_feed(limit: int, categories: Optional[list[str]] = None) -> list[ArticleProcessed]:
         """Return public feed rows."""
-        query = ArticleProcessed.filter(status__in=ArticleProcessedRepository.PUBLIC_STATUSES)
+        query = ArticleProcessed.filter(status__in=ArticleProcessedRepository.public_statuses())
         if categories:
             query = query.filter(Q(*[Q(categories__contains=[category]) for category in categories], join_type="OR"))
         return await query.order_by("-published_at", "-created_at").limit(limit)

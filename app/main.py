@@ -9,7 +9,7 @@ from loguru import logger
 from tortoise.contrib.fastapi import register_tortoise
 
 from app.api.admin import audit, auth, budget, categories as admin_categories, crawl, raw_articles, review, sources, users
-from app.api.v1 import articles, categories as public_categories, feeds
+from app.api.v1 import articles, categories as public_categories, feeds, integrations
 from app.config.settings import settings
 from app.db.tortoise import TORTOISE_ORM
 
@@ -31,7 +31,7 @@ def create_app() -> FastAPI:
         allow_origins=settings.admin_ui_origins,
         allow_credentials=False,
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type"],
+        allow_headers=["Authorization", "Content-Type", "X-Integration-Key"],
     )
 
     Path("logs").mkdir(exist_ok=True)
@@ -43,6 +43,7 @@ def create_app() -> FastAPI:
     app.include_router(articles.router, prefix="/api/v1")
     app.include_router(feeds.router, prefix="/api/v1")
     app.include_router(public_categories.router, prefix="/api/v1")
+    app.include_router(integrations.router, prefix="/api/v1")
     app.include_router(auth.router, prefix="/admin")
     app.include_router(sources.router, prefix="/admin")
     app.include_router(review.router, prefix="/admin")
