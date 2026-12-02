@@ -173,24 +173,13 @@ Errors use the same top-level shape:
 
 Admin API routes require a Bearer access token with the `admin` role.
 
-Register a non-admin account:
+Public self-registration is disabled (audit 2026-12). Create the first admin from the server shell:
 
 ```bash
-curl -X POST http://localhost:8000/admin/auth/register \
-  -H "Content-Type: application/json" \
-  -d '{"email":"viewer@example.com","password":"change-me-123","role":"viewer"}'
+docker compose exec app python -m app.cli_create_admin admin@example.com
 ```
 
-Register an admin account using the temporary bootstrap header:
-
-```bash
-curl -X POST http://localhost:8000/admin/auth/register \
-  -H "Content-Type: application/json" \
-  -H "X-User-Role: admin" \
-  -d '{"email":"admin@example.com","password":"change-me-123","role":"admin"}'
-```
-
-After you have an admin access token, admin creation should use Bearer auth instead of the bootstrap header:
+Further accounts (admin, editor, viewer) are created by a logged-in admin (Users page or Bearer auth):
 
 ```bash
 curl -X POST http://localhost:8000/admin/auth/register \
