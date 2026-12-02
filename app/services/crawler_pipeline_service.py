@@ -20,6 +20,7 @@ from app.crawler.rss import ArticleCandidate, SourceConfig, listing_page_fetcher
 from app.config.settings import settings
 from app.crawler.scorer import article_scorer
 from app.crawler.url_normalizer import url_normalizer
+from app.crawler.verifier import article_verifier
 from app.models.article import ArticleRaw
 from app.models.source import Source
 from app.repositories.article_repository import ArticleProcessedRepository, ArticleRawRepository
@@ -563,6 +564,15 @@ class CrawlerPipelineService:
                 generated_image.id,
             )
 
+        verification = await article_verifier.verify(
+            title=rewritten.title,
+            content=rewritten.content,
+            sources=[(raw_article.original_url, raw_article.text_original or "") for raw_article in raw_articles],
+            correlation_id=correlation_id,
+        )
+        flags = sorted(set(flags) | set(verification.flags))
+        logger.info("Grouped draft category {} verification: {}", category, verification.status)
+
         publish_recommendation = ArticleRewriter.normalize_publish_recommendation(
             getattr(rewritten, "publish_recommendation", None),
         )
@@ -571,6 +581,7 @@ class CrawlerPipelineService:
         # the category is not a sensitive one (residency, visa, tax, ...).
         auto_ok = (
             settings.auto_approve
+            and verification.status in {"passed", "disabled"}
             and publish_recommendation == "publish"
             and float(scores.get("overall", 0)) >= settings.auto_approve_min_overall
             and category not in set(settings.review_required_categories)
@@ -608,7 +619,14 @@ class CrawlerPipelineService:
                         "recommendation_what_happened": getattr(rewritten, "what_happened", ""),
                         "recommendation_impact": getattr(rewritten, "impact_to_vietnamese_in_slovakia", ""),
                         "recommendation_publish": publish_recommendation,
-                        "recommendation_reason": getattr(rewritten, "recommendation_reason", ""),
+                        "recommendation_reason": "\n\n".join(
+                            part
+                            for part in (
+                                getattr(rewritten, "recommendation_reason", ""),
+                                f"[verification: {verification.status}] {verification.report}".strip(),
+                            )
+                            if part
+                        ),
                     },
                     using_db=connection,
                 )
