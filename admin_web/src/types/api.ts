@@ -54,6 +54,13 @@ export interface Source {
   crawl_weekday: Weekday | null
   trust_score: number
   active: boolean
+  config?: {
+    include_pattern?: string
+    exclude_pattern?: string
+    link_selector?: string
+    max_items?: number
+    max_age_days?: number
+  }
   created_at: string
   last_crawled_at: string | null
 }

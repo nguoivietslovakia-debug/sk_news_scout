@@ -15,7 +15,7 @@ from app.crawler.classifier import ClassificationCategory, ClassificationInput, 
 from app.crawler.extractor import article_extractor
 from app.crawler.image_generator import GeneratedImageResult, image_generator
 from app.crawler.rewriter import ArticleRewriter, RewriteSourceArticle, article_rewriter
-from app.crawler.rss import ArticleCandidate, rss_fetcher
+from app.crawler.rss import ArticleCandidate, SourceConfig, listing_page_fetcher, rss_fetcher, sitemap_fetcher
 from app.config.settings import settings
 from app.crawler.scorer import article_scorer
 from app.crawler.url_normalizer import url_normalizer
@@ -282,9 +282,15 @@ class CrawlerPipelineService:
     @staticmethod
     async def _fetch_candidates(source: Source) -> list[ArticleCandidate]:
         """Fetch article candidates according to source type."""
-        if source.source_type.value == "rss":
-            return await rss_fetcher.fetch(source.url)
-        logger.warning("Source type {} is scaffolded but not fully implemented", source.source_type)
+        config = SourceConfig.from_raw(getattr(source, "config", None))
+        source_type = source.source_type.value if hasattr(source.source_type, "value") else str(source.source_type)
+        if source_type == "rss":
+            return await rss_fetcher.fetch(source.url, config)
+        if source_type == "sitemap":
+            return await sitemap_fetcher.fetch(source.url, config)
+        if source_type == "listing_page":
+            return await listing_page_fetcher.fetch(source.url, config)
+        logger.warning("Unknown source type {} for source {}", source_type, source.id)
         return []
 
     @staticmethod

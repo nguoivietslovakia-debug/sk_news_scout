@@ -1,5 +1,6 @@
 """Source API schemas."""
 
+import re
 from datetime import datetime
 from typing import Optional
 from uuid import UUID
@@ -7,6 +8,23 @@ from uuid import UUID
 from pydantic import BaseModel, Field, field_validator
 
 from app.config.constants import CrawlFrequency, Language, SourceType, Weekday
+
+
+def _validate_source_config(config: Optional[dict]) -> Optional[dict]:
+    """Reject unknown keys and invalid regexes in source crawl config."""
+    if config is None:
+        return None
+    allowed = {"include_pattern", "exclude_pattern", "link_selector", "max_items", "max_age_days"}
+    unknown = set(config) - allowed
+    if unknown:
+        raise ValueError(f"Unknown config keys: {sorted(unknown)}; allowed: {sorted(allowed)}")
+    for key in ("include_pattern", "exclude_pattern"):
+        if config.get(key):
+            re.compile(str(config[key]))
+    for key in ("max_items", "max_age_days"):
+        if key in config and not (isinstance(config[key], int) and 1 <= config[key] <= 200):
+            raise ValueError(f"{key} must be an integer between 1 and 200")
+    return config
 
 
 class SourceCreateRequest(BaseModel):
@@ -21,6 +39,13 @@ class SourceCreateRequest(BaseModel):
     crawl_weekday: Optional[Weekday] = None
     trust_score: int = Field(default=5, ge=0, le=10)
     active: bool = True
+    config: dict = Field(default_factory=dict)
+
+    @field_validator("config")
+    @classmethod
+    def validate_config(cls, config: dict) -> dict:
+        """Validate crawl config keys and regexes."""
+        return _validate_source_config(config) or {}
 
     @field_validator("crawl_weekday")
     @classmethod
@@ -44,6 +69,13 @@ class SourceUpdateRequest(BaseModel):
     crawl_weekday: Optional[Weekday] = None
     trust_score: Optional[int] = Field(default=None, ge=0, le=10)
     active: Optional[bool] = None
+    config: Optional[dict] = None
+
+    @field_validator("config")
+    @classmethod
+    def validate_config(cls, config: Optional[dict]) -> Optional[dict]:
+        """Validate crawl config keys and regexes."""
+        return _validate_source_config(config)
 
 
 class SourceResponse(BaseModel):
@@ -59,6 +91,7 @@ class SourceResponse(BaseModel):
     crawl_weekday: Optional[Weekday]
     trust_score: int
     active: bool
+    config: dict = Field(default_factory=dict)
     created_at: datetime
     last_crawled_at: Optional[datetime]
 
