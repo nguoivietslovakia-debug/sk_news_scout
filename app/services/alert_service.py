@@ -36,8 +36,13 @@ def build_run_digest(stats: dict[str, Any], warnings: list[str], waiting_review:
     return "\n".join(lines), bool(problems)
 
 
-async def send_alert(message: str) -> bool:
-    """POST a message to the configured webhook; never raises."""
+async def send_alert(message: str, email: bool = True) -> bool:
+    """POST a message to the webhook and (by default) e-mail it; never raises."""
+    if email:
+        from app.services.email_service import send_email
+
+        first_line = message.splitlines()[0][:120] if message else "SK Scout"
+        await send_email(first_line, message)
     if not settings.alert_webhook_url:
         logger.info("Alert (no webhook configured): {}", message)
         return False

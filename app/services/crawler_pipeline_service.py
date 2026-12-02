@@ -38,6 +38,8 @@ from app.repositories.crawl_run_repository import CrawlRunRepository
 from app.repositories.generated_image_repository import GeneratedImageRepository
 from app.repositories.source_repository import SourceRepository
 from app.services.alert_service import build_run_digest, send_alert
+from app.services.email_service import send_email
+from app.services.review_notifications import build_review_email, run_label
 from app.services.llm_usage_service import llm_usage_service
 from app.services.source_image_service import source_image_service
 from app.services.source_schedule_service import source_schedule_service
@@ -135,9 +137,7 @@ class CrawlerPipelineService:
             await CrawlRunRepository.finish(crawl_run.id, status, stats)
             logger.info("Crawl cycle {} finished with status {} and stats {}", crawl_run.id, status.value, stats)
             if stats["sources_due"]:
-                waiting = await ArticleProcessed.filter(status=ProcessedStatus.DRAFT, needs_human_review=True).count()
-                message, _is_alert = build_run_digest(stats, warnings, waiting)
-                await send_alert(message)
+                await CrawlerPipelineService._notify_run(crawl_run.started_at, stats, warnings)
             return {"crawl_run_id": str(crawl_run.id), "stats": stats}
         except Exception as exc:
             logger.exception("Crawl cycle {} failed", crawl_run.id)
@@ -627,14 +627,24 @@ class CrawlerPipelineService:
         # Audit 2026-12: the rewriting model must not approve its own text.
         # Auto-approval only when explicitly enabled, the score is high enough and
         # the category is not a sensitive one (residency, visa, tax, ...).
-        flags = sorted(set(flags) | set(extra_flags or []))
-        auto_ok = (
-            not force_review
-            and settings.auto_approve
-            and verification.status in {"passed", "disabled"}
-            and publish_recommendation == "publish"
-            and float(scores.get("overall", 0)) >= settings.auto_approve_min_overall
-            and category not in set(settings.review_required_categories)
+        sensitive = category in set(settings.review_required_categories)
+        official = all(
+            int(getattr(ctx["source"], "trust_score", 0) or 0) >= settings.official_source_min_trust
+            for ctx in article_contexts
+        )
+        flags = sorted(
+            set(flags)
+            | set(extra_flags or [])
+            | ({"sensitive"} if sensitive else set())
+            | ({"official_source"} if official else set())
+        )
+        auto_ok = CrawlerPipelineService.auto_approve_decision(
+            overall=float(scores.get("overall", 0)),
+            sensitive=sensitive,
+            official=official,
+            verification_status=verification.status,
+            publish_recommendation=publish_recommendation,
+            force_review=force_review,
         )
         needs_human_review = not auto_ok
         status = ProcessedStatus.APPROVED if auto_ok else ProcessedStatus.DRAFT
@@ -713,6 +723,53 @@ class CrawlerPipelineService:
             len(raw_articles),
         )
         return article
+
+    @staticmethod
+    def auto_approve_decision(
+        *,
+        overall: float,
+        sensitive: bool,
+        official: bool,
+        verification_status: str,
+        publish_recommendation: str,
+        force_review: bool = False,
+    ) -> bool:
+        """Return whether a draft is approved without a human.
+
+        Regular lane: AUTO_APPROVE, score >= AUTO_APPROVE_MIN_OVERALL, not a sensitive category.
+        Fast lane: every source is official (trust >= OFFICIAL_SOURCE_MIN_TRUST), the fact check
+        really ran and passed, score >= AUTO_APPROVE_OFFICIAL_MIN_OVERALL -> sensitive topics too.
+        Editor tips (force_review) and drafts the writer itself flags for review never auto-approve.
+        """
+        if force_review or publish_recommendation != "publish":
+            return False
+        regular_lane = (
+            settings.auto_approve
+            and verification_status in {"passed", "disabled"}
+            and overall >= settings.auto_approve_min_overall
+            and not sensitive
+        )
+        official_lane = (
+            settings.auto_approve_official
+            and official
+            and verification_status == "passed"
+            and overall >= settings.auto_approve_official_min_overall
+        )
+        return bool(regular_lane or official_lane)
+
+    @staticmethod
+    async def _notify_run(started_at: datetime, stats: dict[str, Any], warnings: list[str]) -> None:
+        """Webhook digest + e-mail with one-click review links for drafts of this run."""
+        created = await ArticleProcessed.filter(created_at__gte=started_at).order_by("-created_at")
+        needs_review = [a for a in created if a.status == ProcessedStatus.DRAFT and a.needs_human_review]
+        auto_approved = [a for a in created if a.status == ProcessedStatus.APPROVED]
+        waiting = await ArticleProcessed.filter(status=ProcessedStatus.DRAFT, needs_human_review=True).count()
+        message, is_alert = build_run_digest(stats, warnings, waiting)
+        await send_alert(message, email=False)
+        if needs_review or auto_approved or is_alert:
+            alerts = message.split("POZOR: ", 1)[1].split("; ") if "POZOR: " in message else []
+            subject, text, html = build_review_email(needs_review, auto_approved, alerts, run_label(started_at))
+            await send_email(subject, text, html)
 
     @staticmethod
     async def process_tip(

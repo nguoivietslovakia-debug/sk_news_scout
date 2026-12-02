@@ -15,7 +15,7 @@ import { formatDateTime, formatNumber } from '../../lib/format'
 import type { ApiResponse, Article, Category } from '../../types/api'
 import { TipModal } from './TipModal'
 
-type SortKey = 'title' | 'status' | 'priority' | 'recommendation' | 'overall' | 'vietnam_relevance' | 'created_at'
+type SortKey = 'attention' | 'title' | 'status' | 'priority' | 'recommendation' | 'overall' | 'vietnam_relevance' | 'created_at'
 type SortDirection = 'asc' | 'desc'
 
 const STATUS_TONE: Record<string, 'success' | 'danger' | 'warning' | 'neutral'> = {
@@ -36,7 +36,7 @@ export function ReviewQueuePage() {
   const [priority, setPriority] = useState('')
   const [category, setCategory] = useState('')
   const [search, setSearch] = useState('')
-  const [sortKey, setSortKey] = useState<SortKey>('created_at')
+  const [sortKey, setSortKey] = useState<SortKey>('attention')
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc')
   const [tipOpen, setTipOpen] = useState(false)
 
@@ -143,6 +143,12 @@ export function ReviewQueuePage() {
                   {article.title}
                 </Link>
                 <p className="mt-1 text-xs text-slate-500">{article.categories.join(', ') || 'No categories'}</p>
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {article.flags?.includes('sensitive') ? <Badge tone="warning">sensitive</Badge> : null}
+                  {article.flags?.includes('official_source') ? <Badge tone="info">official source</Badge> : null}
+                  {article.flags?.includes('fact_check_failed') ? <Badge tone="danger">fact check failed</Badge> : null}
+                  {article.flags?.includes('editor_tip') ? <Badge tone="neutral">tip</Badge> : null}
+                </div>
               </td>
               <td className="px-4 py-3">
                 <div className="flex flex-wrap gap-2">
@@ -206,6 +212,13 @@ function compareArticles(left: Article, right: Article, sortKey: SortKey, direct
 }
 
 function articleSortValue(article: Article, sortKey: SortKey): number | string {
+  if (sortKey === 'attention') {
+    // Waiting sensitive topics first, then other waiting drafts, then the rest; newest first inside each group.
+    const waiting = article.status === 'draft' && article.needs_human_review
+    const sensitive = article.flags?.includes('sensitive')
+    const group = waiting && sensitive ? 3 : waiting ? 2 : 1
+    return group * 1e13 + new Date(article.created_at).getTime()
+  }
   if (sortKey === 'overall' || sortKey === 'vietnam_relevance') {
     return article.scores[sortKey] ?? Number.NEGATIVE_INFINITY
   }

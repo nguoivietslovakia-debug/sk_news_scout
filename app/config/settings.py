@@ -61,6 +61,29 @@ class Settings(BaseSettings):
     repeat_event_threshold: float = Field(default=0.6, alias="REPEAT_EVENT_THRESHOLD")
     repeat_event_window_hours: int = Field(default=72, alias="REPEAT_EVENT_WINDOW_HOURS")
 
+    # Fast lane: official sources (trust >= OFFICIAL_SOURCE_MIN_TRUST) are auto-approved even in
+    # sensitive categories when the fact check passed and the score is high enough.
+    auto_approve_official: bool = Field(default=True, alias="AUTO_APPROVE_OFFICIAL")
+    official_source_min_trust: int = Field(default=10, alias="OFFICIAL_SOURCE_MIN_TRUST")
+    auto_approve_official_min_overall: float = Field(default=60.0, alias="AUTO_APPROVE_OFFICIAL_MIN_OVERALL")
+
+    # E-mail notifications with one-click approve / reject links.
+    smtp_host: Optional[str] = Field(default=None, alias="SMTP_HOST")
+    smtp_port: int = Field(default=587, alias="SMTP_PORT")
+    smtp_user: Optional[str] = Field(default=None, alias="SMTP_USER")
+    smtp_password: Optional[str] = Field(default=None, alias="SMTP_PASSWORD")
+    smtp_ssl: bool = Field(default=False, alias="SMTP_SSL")
+    mail_from: Optional[str] = Field(default=None, alias="MAIL_FROM")
+    notify_emails_raw: str = Field(default="", alias="NOTIFY_EMAILS")
+    public_base_url: str = Field(default="http://localhost:8000", alias="PUBLIC_BASE_URL")
+    admin_base_url: str = Field(default="http://localhost:5173", alias="ADMIN_BASE_URL")
+    email_action_ttl_hours: int = Field(default=72, alias="EMAIL_ACTION_TTL_HOURS")
+
+    @property
+    def notify_emails(self) -> list[str]:
+        """Recipients of alerts and review e-mails (comma-separated in .env)."""
+        return [item.strip() for item in self.notify_emails_raw.split(",") if item.strip()]
+
     # Fact verification by a second model.
     verify_enabled: bool = Field(default=True, alias="VERIFY_ENABLED")
     verify_model: str = Field(default="gpt-4.1", alias="VERIFY_MODEL")

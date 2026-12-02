@@ -142,6 +142,7 @@ class ArticleProcessedRepository:
         date: Optional[date] = None,
         have_image: Optional[bool] = None,
         public_only: bool = False,
+        review_first: bool = False,
     ) -> tuple[list[ArticleProcessed], int]:
         """Return filtered processed articles."""
         query = ArticleProcessed.all()
@@ -162,7 +163,9 @@ class ArticleProcessedRepository:
         if have_image:
             query = query.filter(source_images__contains=[{"is_cover": True}])
         total = await query.count()
-        rows = await query.order_by("-published_at", "-created_at").offset(pagination.offset).limit(pagination.limit)
+        # Admin review list: drafts waiting for a human first, newest first.
+        ordering = ("-needs_human_review", "-created_at") if review_first else ("-published_at", "-created_at")
+        rows = await query.order_by(*ordering).offset(pagination.offset).limit(pagination.limit)
         return rows, total
 
     @staticmethod
