@@ -26,5 +26,6 @@ aerich/models/*
 !aerich/models/4_20260609000001_llm_usage_aggregation.py
 !aerich/models/5_20260626000000_raw_routing_and_rewrite_metadata.py
 !aerich/models/6_20260626000001_raw_rewrite_failure_reason.py
+!aerich/models/7_20261202000000_source_config.py
 tmp
 mission_plans
