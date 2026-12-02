@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from loguru import logger
 from tortoise.contrib.fastapi import register_tortoise
 
-from app.api.admin import audit, auth, budget, categories as admin_categories, crawl, raw_articles, review, sources, users
+from app.api.admin import audit, auth, budget, categories as admin_categories, crawl, raw_articles, review, sources, tips, users
 from app.api.v1 import articles, categories as public_categories, feeds, integrations
 from app.config.settings import settings
 from app.db.tortoise import TORTOISE_ORM
@@ -53,6 +53,7 @@ def create_app() -> FastAPI:
     app.include_router(budget.router, prefix="/admin")
     app.include_router(crawl.router, prefix="/admin")
     app.include_router(raw_articles.router, prefix="/admin")
+    app.include_router(tips.router, prefix="/admin")
     app.mount(settings.media_public_prefix, StaticFiles(directory=settings.media_root), name="media")
 
     register_tortoise(

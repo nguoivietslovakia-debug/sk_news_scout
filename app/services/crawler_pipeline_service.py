@@ -10,7 +10,15 @@ from tortoise.exceptions import IntegrityError
 from tortoise.transactions import in_transaction
 from uuid_extensions import uuid7
 
-from app.config.constants import DEFAULT_REWRITE_LANGUAGE, CrawlRunStatus, Priority, ProcessedStatus, RawRoutingDecision
+from app.config.constants import (
+    DEFAULT_REWRITE_LANGUAGE,
+    CrawlRunStatus,
+    Language,
+    Priority,
+    ProcessedStatus,
+    RawRoutingDecision,
+    SourceType,
+)
 from app.crawler.clustering import event_clusterer, is_repeat_of_recent
 from app.crawler.classifier import ClassificationCategory, ClassificationInput, ClassificationResult, article_classifier
 from app.crawler.extractor import ShortTextError, article_extractor
@@ -33,6 +41,13 @@ from app.services.alert_service import build_run_digest, send_alert
 from app.services.llm_usage_service import llm_usage_service
 from app.services.source_image_service import source_image_service
 from app.services.source_schedule_service import source_schedule_service
+
+
+TIPS_SOURCE_URL = "tip://redakcia"
+
+
+class TipError(ValueError):
+    """A tip cannot be processed; the message is shown to the editor."""
 
 
 class CrawlerPipelineService:
@@ -489,8 +504,14 @@ class CrawlerPipelineService:
         return list(await query.values_list("title_original", flat=True))
 
     @staticmethod
-    async def _create_grouped_draft(category: str, article_contexts: list[dict[str, Any]]) -> None:
-        """Create one processed draft for a category group."""
+    async def _create_grouped_draft(
+        category: str,
+        article_contexts: list[dict[str, Any]],
+        editor_note: str | None = None,
+        force_review: bool = False,
+        extra_flags: list[str] | None = None,
+    ) -> ArticleProcessed:
+        """Create one processed draft for an event cluster (or an editor tip) and return it."""
         # Audit 2026-12: keep only the most relevant sources (default 5) so a draft
         # stays about one topic instead of a 15-source round-up.
         article_contexts = sorted(
@@ -557,6 +578,7 @@ class CrawlerPipelineService:
             source_articles=source_articles,
             request_image_prompt=not source_images,
             correlation_id=correlation_id,
+            editor_note=editor_note,
         )
         slug = article_rewriter.make_slug(rewritten.title)
         article_id = uuid7()
@@ -605,8 +627,10 @@ class CrawlerPipelineService:
         # Audit 2026-12: the rewriting model must not approve its own text.
         # Auto-approval only when explicitly enabled, the score is high enough and
         # the category is not a sensitive one (residency, visa, tax, ...).
+        flags = sorted(set(flags) | set(extra_flags or []))
         auto_ok = (
-            settings.auto_approve
+            not force_review
+            and settings.auto_approve
             and verification.status in {"passed", "disabled"}
             and publish_recommendation == "publish"
             and float(scores.get("overall", 0)) >= settings.auto_approve_min_overall
@@ -688,6 +712,129 @@ class CrawlerPipelineService:
             article.id,
             len(raw_articles),
         )
+        return article
+
+    @staticmethod
+    async def process_tip(
+        url: str,
+        category: str | None = None,
+        editor_note: str | None = None,
+        pasted_text: str | None = None,
+    ) -> dict[str, Any]:
+        """Turn one link pasted by an editor into a draft waiting in Review.
+
+        The editor already decided the story is relevant, so the routing threshold
+        is skipped; extraction, classification (for category/tags), rewrite,
+        fact verification and image generation run as for crawled news, and the
+        draft always needs human review. ``pasted_text`` is used when the page
+        cannot be read (paywall, Facebook, PDF) or is shorter than the pasted text.
+        """
+        month = datetime.now(timezone.utc).strftime("%Y-%m")
+        budget = await BudgetRepository.get_month_summary(month, settings.monthly_budget_usd)
+        if budget.spent_usd >= settings.monthly_budget_usd * settings.budget_stop_ratio:
+            raise TipError("Mesačný rozpočet na AI je vyčerpaný.")
+
+        normalized_url = url_normalizer.normalize(url.strip())
+        url_hash = url_normalizer.hash_url(normalized_url)
+        raw_article = await ArticleRaw.get_or_none(url_hash=url_hash)
+        if raw_article is not None:
+            processed_ids = list(await ArticleRawRepository.get_processed_ids(raw_article.id))
+            if processed_ids:
+                existing = await ArticleProcessed.get(id=processed_ids[0])
+                return {"status": "exists", "article_id": str(existing.id), "title": existing.title}
+
+        text = (pasted_text or "").strip()
+        if raw_article is None:
+            extracted = None
+            try:
+                extracted = await article_extractor.extract(normalized_url)
+            except ShortTextError:
+                if not text:
+                    raise TipError("Text stránky sa nedá prečítať (paywall alebo JavaScript). Vložte text článku do poľa Text.")
+            except Exception as exc:
+                if not text:
+                    raise TipError(f"Stránku sa nepodarilo stiahnuť ({type(exc).__name__}). Vložte text článku do poľa Text.") from exc
+            body = extracted.text if extracted and len(extracted.text) >= len(text) else text
+            title = (extracted.title if extracted else "") or body.split("\n", 1)[0][:200]
+            source = await CrawlerPipelineService._tips_source()
+            raw_article = await ArticleRawRepository.create_one(
+                {
+                    "source_id": source.id,
+                    "original_url": normalized_url,
+                    "url_hash": url_hash,
+                    "title_original": title,
+                    "text_original": body,
+                    "raw_html": extracted.raw_html if extracted else None,
+                    "source_categories": extracted.source_categories if extracted else [],
+                    "source_tags": extracted.source_tags if extracted else [],
+                    "metadata_extracted_at": datetime.now(timezone.utc),
+                    "language": source.language,
+                    "published_at": extracted.published_at if extracted else None,
+                }
+            )
+            if extracted and settings.use_source_images:
+                await source_image_service.store_candidates(raw_article.id, source.id, extracted.image_candidates)
+        elif text and len(text) > len(raw_article.text_original or ""):
+            await ArticleRawRepository.update(raw_article.id, {"text_original": text})
+            raw_article.text_original = text
+
+        active_categories = await CategoryRepository.get_active()
+        category_slugs = {item.slug for item in active_categories}
+        classification = ClassificationResult(raw_article_id=str(raw_article.id), is_rejected=False)
+        try:
+            batch = await article_classifier.classify(
+                [ClassificationInput(raw_article_id=str(raw_article.id), title=raw_article.title_original, text=raw_article.text_original or "")],
+                [ClassificationCategory(slug=item.slug, label_vi=item.label_vi) for item in active_categories],
+                correlation_id=uuid7(),
+            )
+            if batch.items:
+                classification = batch.items[0]
+        except Exception:
+            logger.exception("Tip classification failed for {}; continuing with editor category", normalized_url)
+        chosen = category if category in category_slugs else (classification.categories[0] if classification.categories else "community-news")
+        classification.categories = [chosen]
+
+        source = await CrawlerPipelineService._get_raw_source(raw_article)
+        scores = article_scorer.score(source.trust_score, raw_article.published_at, classification)
+        await ArticleRawRepository.update(
+            raw_article.id,
+            {
+                "routing_decision": RawRoutingDecision.GENERATE_DRAFT,
+                "routing_score": scores["vietnam_relevance"],
+                "routing_score_payload": scores,
+                "rewrite_failure_reason": None,
+            },
+        )
+        context = {
+            "raw_article": raw_article,
+            "classification": classification,
+            "scores": scores,
+            "source": source,
+            "category": chosen,
+        }
+        article = await CrawlerPipelineService._create_grouped_draft(
+            chosen,
+            [context],
+            editor_note=editor_note,
+            force_review=True,
+            extra_flags=["editor_tip"] + (["classifier_rejected"] if classification.is_rejected else []),
+        )
+        return {"status": "created", "article_id": str(article.id), "title": article.title}
+
+    @staticmethod
+    async def _tips_source() -> Source:
+        """Inactive pseudo-source that owns editor tips (never crawled)."""
+        source = await Source.get_or_none(url=TIPS_SOURCE_URL)
+        if source is None:
+            source = await Source.create(
+                name="Tipy redakcie",
+                url=TIPS_SOURCE_URL,
+                source_type=SourceType.LISTING_PAGE,
+                active=False,
+                trust_score=8,
+                language=Language.SK,
+            )
+        return source
 
     @staticmethod
     async def _get_raw_source(raw_article: ArticleRaw) -> Source:

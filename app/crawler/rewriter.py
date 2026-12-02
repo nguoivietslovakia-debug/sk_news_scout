@@ -81,6 +81,7 @@ class ArticleRewriter:
         source_articles: list[RewriteSourceArticle] | None = None,
         request_image_prompt: bool = False,
         correlation_id: UUID | None = None,
+        editor_note: str | None = None,
     ) -> RewrittenArticle:
         """Rewrite article with OpenAI and return structured editorial text."""
         if self.client is None:
@@ -95,6 +96,7 @@ class ArticleRewriter:
             output_language,
             source_articles=source_articles,
             request_image_prompt=request_image_prompt,
+            editor_note=editor_note,
         )
         prompt_hash = self.prompt_hash(prompt)
         attempt = await llm_usage_service.start_attempt(
@@ -188,6 +190,7 @@ class ArticleRewriter:
         output_language: Language,
         source_articles: list[RewriteSourceArticle] | None = None,
         request_image_prompt: bool = False,
+        editor_note: str | None = None,
     ) -> str:
         """Build editorial rewrite prompt."""
         importance_instruction = ""
@@ -235,7 +238,13 @@ class ArticleRewriter:
             "Keep title short and natural, ideally under 90 characters. Keep seo_title short for search, ideally under "
             "70 characters. Keep seo_description to one compact sentence, ideally under 155 characters.\n"
             f"{importance_instruction}\n"
-            f"Categories: {categories}\n"
+            + (
+                "Editor's instruction for this article (focus/angle only; it is NOT a source of facts, never take "
+                f"facts from it): {editor_note.strip()[:500]}\n"
+                if editor_note and editor_note.strip()
+                else ""
+            )
+            + f"Categories: {categories}\n"
             f"Working title: {title}\n"
             f"Source articles:\n{source_block}"
         )

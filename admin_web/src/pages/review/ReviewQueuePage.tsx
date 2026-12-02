@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { useMemo, useState } from 'react'
 
 import { Badge } from '../../components/ui/Badge'
+import { Button } from '../../components/ui/Button'
 import { Input } from '../../components/ui/Input'
 import { Pagination } from '../../components/ui/Pagination'
 import { Select } from '../../components/ui/Select'
@@ -12,6 +13,7 @@ import { Table } from '../../components/ui/Table'
 import { api } from '../../lib/api'
 import { formatDateTime, formatNumber } from '../../lib/format'
 import type { ApiResponse, Article, Category } from '../../types/api'
+import { TipModal } from './TipModal'
 
 type SortKey = 'title' | 'status' | 'priority' | 'recommendation' | 'overall' | 'vietnam_relevance' | 'created_at'
 type SortDirection = 'asc' | 'desc'
@@ -36,6 +38,7 @@ export function ReviewQueuePage() {
   const [search, setSearch] = useState('')
   const [sortKey, setSortKey] = useState<SortKey>('created_at')
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc')
+  const [tipOpen, setTipOpen] = useState(false)
 
   const articlesQuery = useQuery({
     queryKey: ['review-queue', page, status, priority, category, search],
@@ -83,10 +86,16 @@ export function ReviewQueuePage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-3xl font-semibold text-slate-950">Review queue</h1>
-        <p className="mt-1 text-sm text-slate-500">Review generated drafts, inspect scores, and open the editor.</p>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-semibold text-slate-950">Review queue</h1>
+          <p className="mt-1 text-sm text-slate-500">Review generated drafts, inspect scores, and open the editor.</p>
+        </div>
+        <Button onClick={() => setTipOpen(true)} type="button">
+          + Add tip (link)
+        </Button>
       </div>
+      <TipModal categories={categoriesQuery.data ?? []} onClose={() => setTipOpen(false)} open={tipOpen} />
 
       <div className="grid gap-4 md:grid-cols-4">
         <Select label="Status" onChange={(event) => setStatus(event.target.value)} value={status}>
