@@ -20,6 +20,10 @@ def create_app() -> FastAPI:
         title="NguoiViet.sk AI Newsroom Crawler",
         description="Crawler, review, and public feed API for Vietnamese Slovakia news briefs.",
         version="1.0.0",
+        # SECURITY: hide interactive docs and schema unless explicitly enabled.
+        docs_url="/docs" if settings.expose_api_docs else None,
+        redoc_url="/redoc" if settings.expose_api_docs else None,
+        openapi_url="/openapi.json" if settings.expose_api_docs else None,
     )
 
     app.add_middleware(

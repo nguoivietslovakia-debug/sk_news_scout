@@ -77,7 +77,7 @@ class ArticleScorer:
         }
 
     @staticmethod
-    def route(vietnam_relevance: float) -> RawRoutingDecision:
+    def route(vietnam_relevance: float, slovakia_impact: float = 100.0) -> RawRoutingDecision:
         """Return the routing decision for a raw article based on vietnam_relevance.
 
         Thresholds (exact, boundary-inclusive on the lower bound):
@@ -85,11 +85,18 @@ class ArticleScorer:
         ============  ===========  =================
         Lower bound   Upper bound  Decision
         ============  ===========  =================
-        >= 30         —            generate_draft
-        < 30          —            reject
+        relevance >= ROUTING_MIN_RELEVANCE AND impact >= ROUTING_MIN_IMPACT -> generate_draft
+        otherwise                                                           -> reject
         ============  ===========  =================
+
+        Audit 2026-12: the former single threshold (relevance >= 30) let ~94 % of
+        candidates through. Both thresholds now come from settings
+        (ROUTING_MIN_RELEVANCE, default 60 = 3 relevance hits; ROUTING_MIN_IMPACT,
+        default 40 = 2 impact hits).
         """
-        if vietnam_relevance >= 30.0:
+        from app.config.settings import settings
+
+        if vietnam_relevance >= settings.routing_min_relevance and slovakia_impact >= settings.routing_min_impact:
             return RawRoutingDecision.GENERATE_DRAFT
         return RawRoutingDecision.REJECT
 

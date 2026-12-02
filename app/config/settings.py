@@ -40,6 +40,33 @@ class Settings(BaseSettings):
     metadata_backfill_batch_size: int = Field(default=25, alias="METADATA_BACKFILL_BATCH_SIZE")
     jwt_secret: str = Field(default="change-me", alias="JWT_SECRET")
     monthly_budget_usd: float = Field(default=50.0, alias="MONTHLY_BUDGET_USD")
+
+    # Editorial pipeline tuning (audit 2026-12). All overridable via .env.
+    routing_min_relevance: float = Field(default=60.0, alias="ROUTING_MIN_RELEVANCE")
+    routing_min_impact: float = Field(default=40.0, alias="ROUTING_MIN_IMPACT")
+    max_sources_per_draft: int = Field(default=5, alias="MAX_SOURCES_PER_DRAFT")
+    auto_approve: bool = Field(default=False, alias="AUTO_APPROVE")
+    auto_approve_min_overall: float = Field(default=75.0, alias="AUTO_APPROVE_MIN_OVERALL")
+    review_required_categories_raw: str = Field(
+        default="residency,visa,tax,insurance,legal,jobs",
+        alias="REVIEW_REQUIRED_CATEGORIES",
+    )
+    use_source_images: bool = Field(default=False, alias="USE_SOURCE_IMAGES")
+    expose_api_docs: bool = Field(default=False, alias="EXPOSE_API_DOCS")
+
+    @property
+    def review_required_categories(self) -> list[str]:
+        """Category slugs that always require human review (comma-separated in .env)."""
+        return [item.strip() for item in self.review_required_categories_raw.split(",") if item.strip()]
+
+    @field_validator("jwt_secret")
+    @classmethod
+    def reject_default_jwt_secret(cls, value: str, info) -> str:
+        """Refuse to run outside local dev with the public default JWT secret."""
+        app_env = (info.data or {}).get("app_env", "local")
+        if app_env != "local" and (value == "change-me" or len(value) < 32):
+            raise ValueError("JWT_SECRET must be set to a random value of at least 32 characters outside APP_ENV=local")
+        return value
     admin_ui_origins: list[str] = Field(default=["http://staging.nguoiviet.sk:5173","http://localhost:5173", "http://46.62.174.202:5173"], alias="ADMIN_UI_ORIGINS")
 
     @field_validator("admin_ui_origins", mode="before")

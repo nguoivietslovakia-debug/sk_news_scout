@@ -16,6 +16,7 @@ from app.crawler.extractor import article_extractor
 from app.crawler.image_generator import GeneratedImageResult, image_generator
 from app.crawler.rewriter import ArticleRewriter, RewriteSourceArticle, article_rewriter
 from app.crawler.rss import ArticleCandidate, rss_fetcher
+from app.config.settings import settings
 from app.crawler.scorer import article_scorer
 from app.crawler.url_normalizer import url_normalizer
 from app.models.article import ArticleRaw
@@ -313,7 +314,7 @@ class CrawlerPipelineService:
             source = await CrawlerPipelineService._get_raw_source(raw_article)
             scores = article_scorer.score(source.trust_score, raw_article.published_at, classification)
             routing_score = scores["vietnam_relevance"]
-            decision = article_scorer.route(routing_score)
+            decision = article_scorer.route(routing_score, scores["slovakia_impact"])
 
             # Persist routing decision and score to raw article for auditability (VAL-ROUTING-007)
             await ArticleRawRepository.update(
@@ -351,7 +352,9 @@ class CrawlerPipelineService:
                 "scores": scores,
                 "source": source,
             }
-            for category in classification.categories:
+            # Audit 2026-12: a raw article goes only into its PRIMARY category.
+            # Adding it to every category produced the same story in several drafts.
+            for category in classification.categories[:1]:
                 grouped_articles.setdefault(category, []).append(article_context)
 
         # Track which raw article IDs were successfully linked to a processed draft.
@@ -419,6 +422,13 @@ class CrawlerPipelineService:
     @staticmethod
     async def _create_grouped_draft(category: str, article_contexts: list[dict[str, Any]]) -> None:
         """Create one processed draft for a category group."""
+        # Audit 2026-12: keep only the most relevant sources (default 5) so a draft
+        # stays about one topic instead of a 15-source round-up.
+        article_contexts = sorted(
+            article_contexts,
+            key=lambda ctx: (ctx["scores"].get("vietnam_relevance", 0), ctx["scores"].get("overall", 0)),
+            reverse=True,
+        )[: max(1, settings.max_sources_per_draft)]
         classifications = [context["classification"] for context in article_contexts]
         raw_articles = [context["raw_article"] for context in article_contexts]
         logger.info(
@@ -440,7 +450,12 @@ class CrawlerPipelineService:
         )
 
         logger.info("Grouped draft category {} collecting source images", category)
-        source_images = await CrawlerPipelineService._source_image_snapshot(raw_articles)
+        # Audit 2026-12: photos from news agencies (TASR, SITA, AP...) must not be
+        # republished without a licence. Source images are used only when
+        # USE_SOURCE_IMAGES=true; otherwise an illustration is generated.
+        source_images = (
+            await CrawlerPipelineService._source_image_snapshot(raw_articles) if settings.use_source_images else []
+        )
         logger.info(
             "Grouped draft category {} collected {} source images",
             category,
@@ -486,12 +501,19 @@ class CrawlerPipelineService:
         )
         if not source_images:
             logger.info("Grouped draft category {} starting image generation", category)
-            generated_image = await image_generator.generate_image(
-                rewritten.image_prompt or "",
-                article_id,
-                correlation_id=correlation_id,
-            )
-            source_images = [generated_image.source_image_snapshot()]
+            try:
+                generated_image = await image_generator.generate_image(
+                    rewritten.image_prompt or "",
+                    article_id,
+                    correlation_id=correlation_id,
+                )
+                source_images = [generated_image.source_image_snapshot()]
+            except Exception:
+                # Do not lose the whole draft because the illustration failed;
+                # the editor (or the WordPress category default) supplies an image.
+                logger.exception("Image generation failed for category {}; continuing without image", category)
+                generated_image = None
+                source_images = []
             logger.info(
                 "Grouped draft category {} image generation complete: generated_image_id={}",
                 category,
@@ -501,8 +523,17 @@ class CrawlerPipelineService:
         publish_recommendation = ArticleRewriter.normalize_publish_recommendation(
             getattr(rewritten, "publish_recommendation", None),
         )
-        needs_human_review = publish_recommendation != "publish"
-        status = ProcessedStatus.APPROVED if publish_recommendation == "publish" else ProcessedStatus.DRAFT
+        # Audit 2026-12: the rewriting model must not approve its own text.
+        # Auto-approval only when explicitly enabled, the score is high enough and
+        # the category is not a sensitive one (residency, visa, tax, ...).
+        auto_ok = (
+            settings.auto_approve
+            and publish_recommendation == "publish"
+            and float(scores.get("overall", 0)) >= settings.auto_approve_min_overall
+            and category not in set(settings.review_required_categories)
+        )
+        needs_human_review = not auto_ok
+        status = ProcessedStatus.APPROVED if auto_ok else ProcessedStatus.DRAFT
         if needs_human_review:
             flags = sorted(set(flags) | {"needs_review"})
         else:

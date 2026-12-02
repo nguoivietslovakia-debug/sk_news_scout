@@ -175,7 +175,7 @@ class ArticleRewriter:
     @staticmethod
     def make_slug(title: str) -> str:
         """Return ASCII URL slug."""
-        return slugify(title, max_length=80) or "tin-slovakia"
+        return slugify(title, max_length=60, word_boundary=True) or "tin-slovakia"
 
     def _build_prompt(
         self,
@@ -213,12 +213,16 @@ class ArticleRewriter:
             "Prioritize practical meaning for Vietnamese people living in Slovakia. Every article must clearly answer: "
             "What happened? Who is affected? What should Vietnamese readers know or do? Minimize administrative jargon; "
             "explain necessary official terms simply. Write concise, mobile-readable paragraphs.\n"
-            "Create one category catch-up article from all provided sources. Identify distinct topic clusters inside "
-            "the source articles. If sources cover multiple topics, use clear section headings and give each topic its "
-            "own section. Merge overlapping sources into the same section, but keep unrelated topics as separate "
-            "sections within the same article. If multiple reliable sources cover the same event, synthesize them into "
-            "one unified article. If all sources cover one topic, write one normal article without forcing artificial "
-            "sections. Cite the relevant source URLs in every section and list sources at the end of the article.\n"
+            "Write about ONE event or topic only: the most important one for Vietnamese readers in Slovakia among the "
+            "provided sources. Ignore sources about other topics. Never write a catch-up/round-up of unrelated news.\n"
+            "Title: concrete (who, what, where), max 70 characters, never start with 'Tổng hợp', 'Cập nhật' or "
+            "'Tin tức'. Use Vietnamese names for countries (e.g. Hungary, not Maďarsko) and explain Slovak offices "
+            "in Vietnamese on first mention.\n"
+            "Structure of content (Markdown): a 2-sentence lead; '## Điều gì xảy ra'; '## Ảnh hưởng đến người Việt' "
+            "with concrete deadlines, obligations, amounts or where to go; '## Nguồn' as a list 'Medium – title – URL'. "
+            "If you cannot state any concrete impact for Vietnamese residents, set publish_recommendation to review.\n"
+            "Never name private persons in connection with illness, death, crime or accidents; never name children.\n"
+            "Cite only the sources you actually used.\n"
             "Also return internal editorial metadata that is not part of the public article body: "
             "what_happened (answer \"Chuyện gì đã xảy ra?\"), "
             "impact_to_vietnamese_in_slovakia (answer \"Việc này ảnh hưởng gì đến người Việt tại Slovakia?\"), "
@@ -274,7 +278,11 @@ class ArticleRewriter:
     @staticmethod
     def _ensure_source_citations(article: RewrittenArticle, source_urls: list[str]) -> RewrittenArticle:
         """Append any source URLs omitted by the LLM output."""
-        missing_urls = [source_url for source_url in source_urls if source_url and source_url not in article.content]
+        # Audit 2026-12: append a fallback only when the model cited no source at
+        # all (previously every unused URL was appended -> duplicate "Nguồn:" lines).
+        if any(source_url and source_url in article.content for source_url in source_urls):
+            return article
+        missing_urls = [source_url for source_url in source_urls if source_url]
         if not missing_urls:
             return article
         article.content = f"{article.content.rstrip()}\n\nNguồn: {', '.join(missing_urls)}"
