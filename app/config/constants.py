@@ -77,6 +77,9 @@ class RawRoutingDecision(str, Enum):
 
 OPENAI_REWRITE_MODEL = "gpt-4.1-mini"
 OPENAI_CLASSIFIER_MODEL = "gpt-4.1-mini"
+OPENAI_EMBEDDING_MODEL = "text-embedding-3-small"
+# Fact-check model: deliberately a different, stronger model than the writer.
+OPENAI_VERIFY_MODEL = "gpt-4.1"
 GEMINI_IMAGE_MODEL = "gemini-3.1-flash-image"
 DEFAULT_REWRITE_LANGUAGE = Language.VI
 
@@ -90,6 +93,14 @@ MODEL_PRICING_USD_PER_1M_TOKENS: dict[str, dict[str, float]] = {
         "input": 0.40,
         "cached_input": 0.10,
         "output": 1.60,
+    },
+    OPENAI_EMBEDDING_MODEL: {
+        "input": 0.02,
+    },
+    OPENAI_VERIFY_MODEL: {
+        "input": 2.00,
+        "cached_input": 0.50,
+        "output": 8.00,
     },
     GEMINI_IMAGE_MODEL: {
         "input": 0.50,

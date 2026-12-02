@@ -52,6 +52,34 @@ class Settings(BaseSettings):
         alias="REVIEW_REQUIRED_CATEGORIES",
     )
     use_source_images: bool = Field(default=False, alias="USE_SOURCE_IMAGES")
+
+    # Event clustering (one draft = one event, not one category).
+    max_drafts_per_run: int = Field(default=6, alias="MAX_DRAFTS_PER_RUN")
+    cluster_use_embeddings: bool = Field(default=True, alias="CLUSTER_USE_EMBEDDINGS")
+    cluster_embedding_threshold: float = Field(default=0.80, alias="CLUSTER_EMBEDDING_THRESHOLD")
+    cluster_lexical_threshold: float = Field(default=0.5, alias="CLUSTER_LEXICAL_THRESHOLD")
+    repeat_event_threshold: float = Field(default=0.6, alias="REPEAT_EVENT_THRESHOLD")
+    repeat_event_window_hours: int = Field(default=72, alias="REPEAT_EVENT_WINDOW_HOURS")
+
+    # Fact verification by a second model.
+    verify_enabled: bool = Field(default=True, alias="VERIFY_ENABLED")
+    verify_model: str = Field(default="gpt-4.1", alias="VERIFY_MODEL")
+
+    # Budget guard: stop LLM work when the month's spend reaches this share of MONTHLY_BUDGET_USD.
+    budget_stop_ratio: float = Field(default=1.0, alias="BUDGET_STOP_RATIO")
+
+    # Operations: alert webhook (Slack/Discord/Google Chat/n8n/Make compatible JSON POST).
+    alert_webhook_url: Optional[str] = Field(default=None, alias="ALERT_WEBHOOK_URL")
+    alert_failed_ratio: float = Field(default=0.25, alias="ALERT_FAILED_RATIO")
+
+    # Integration key for WordPress -> SK Scout publication callbacks.
+    integration_api_key: Optional[str] = Field(default=None, alias="INTEGRATION_API_KEY")
+    # Public API: keep returning `approved` drafts for the current WordPress pull until
+    # WordPress reports publications back; then set to false (only `published`).
+    public_include_approved: bool = Field(default=True, alias="PUBLIC_INCLUDE_APPROVED")
+
+    # Celery beat schedule, comma-separated HH:MM in Europe/Bratislava.
+    crawl_times: str = Field(default="09:00", alias="CRAWL_TIMES")
     expose_api_docs: bool = Field(default=False, alias="EXPOSE_API_DOCS")
 
     @property

@@ -1,6 +1,6 @@
 """Crawler pipeline orchestration service."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from inspect import isawaitable
 from typing import Any
 from uuid import UUID
@@ -11,6 +11,7 @@ from tortoise.transactions import in_transaction
 from uuid_extensions import uuid7
 
 from app.config.constants import DEFAULT_REWRITE_LANGUAGE, CrawlRunStatus, Priority, ProcessedStatus, RawRoutingDecision
+from app.crawler.clustering import event_clusterer, is_repeat_of_recent
 from app.crawler.classifier import ClassificationCategory, ClassificationInput, ClassificationResult, article_classifier
 from app.crawler.extractor import article_extractor
 from app.crawler.image_generator import GeneratedImageResult, image_generator
@@ -315,7 +316,7 @@ class CrawlerPipelineService:
             return stats
 
         logger.info("Processing {} pre-classified raw articles into grouped drafts", len(raw_article_pairs))
-        grouped_articles: dict[str, list[dict[str, Any]]] = {}
+        eligible_contexts: list[dict[str, Any]] = []
         for raw_article, classification in raw_article_pairs:
             source = await CrawlerPipelineService._get_raw_source(raw_article)
             scores = article_scorer.score(source.trust_score, raw_article.published_at, classification)
@@ -357,18 +358,41 @@ class CrawlerPipelineService:
                 "classification": classification,
                 "scores": scores,
                 "source": source,
+                # Audit 2026-12: only the PRIMARY category is used.
+                "category": classification.categories[0] if classification.categories else "community-news",
             }
-            # Audit 2026-12: a raw article goes only into its PRIMARY category.
-            # Adding it to every category produced the same story in several drafts.
-            for category in classification.categories[:1]:
-                grouped_articles.setdefault(category, []).append(article_context)
+            eligible_contexts.append(article_context)
+
+        # Audit 2026-12: group by EVENT (embeddings / lexical similarity), not by
+        # category, skip events already drafted in recent runs and cap drafts per run.
+        grouped_articles: list[tuple[str, list[dict[str, Any]]]] = []
+        clusters = await event_clusterer.cluster(eligible_contexts)
+        recent_titles = await CrawlerPipelineService._recent_drafted_titles(
+            exclude_ids=[str(ctx["raw_article"].id) for ctx in eligible_contexts]
+        )
+        for cluster in clusters:
+            seed_title = cluster.seed["raw_article"].title_original
+            if is_repeat_of_recent(seed_title, recent_titles):
+                reason = "repeat_of_recent_event"
+            elif len(grouped_articles) >= max(1, settings.max_drafts_per_run):
+                reason = "daily_draft_cap"
+            else:
+                grouped_articles.append((cluster.category, cluster.contexts))
+                continue
+            stats["archived"] += len(cluster.contexts)
+            for ctx in cluster.contexts:
+                await ArticleRawRepository.update(
+                    ctx["raw_article"].id,
+                    {"routing_decision": RawRoutingDecision.ARCHIVE, "rewrite_failure_reason": reason},
+                )
+            logger.info("Event cluster '{}' archived ({}), {} articles", seed_title, reason, len(cluster.contexts))
 
         # Track which raw article IDs were successfully linked to a processed draft.
         # Used to record explicit failure evidence for raws whose every category group
         # rewrite attempt failed (VAL-ROUTING-009, VAL-CROSS-002).
         successfully_linked_raw_ids: set[str] = set()
 
-        for category, article_contexts in grouped_articles.items():
+        for category, article_contexts in grouped_articles:
             raw_articles_in_group = [ctx["raw_article"] for ctx in article_contexts]
             try:
                 logger.debug("Creating grouped draft for category {} with {} raw articles", category, len(article_contexts))
@@ -424,6 +448,19 @@ class CrawlerPipelineService:
                 )
 
         return stats
+
+    @staticmethod
+    async def _recent_drafted_titles(exclude_ids: list[str]) -> list[str]:
+        """Original titles of raw articles drafted within REPEAT_EVENT_WINDOW_HOURS."""
+        since = datetime.now(timezone.utc) - timedelta(hours=settings.repeat_event_window_hours)
+        query = ArticleRaw.filter(
+            routing_decision=RawRoutingDecision.GENERATE_DRAFT,
+            fetched_at__gte=since,
+            rewrite_failure_reason__isnull=True,
+        )
+        if exclude_ids:
+            query = query.exclude(id__in=exclude_ids)
+        return list(await query.values_list("title_original", flat=True))
 
     @staticmethod
     async def _create_grouped_draft(category: str, article_contexts: list[dict[str, Any]]) -> None:
@@ -485,7 +522,7 @@ class CrawlerPipelineService:
         correlation_id = uuid7()
         logger.info("Grouped draft category {} starting rewrite pass", category)
         rewritten = await article_rewriter.rewrite(
-            title=f"{category} catch-up",
+            title=raw_articles[0].title_original,
             text="\n\n".join(raw_article.text_original for raw_article in raw_articles),
             source_url=raw_articles[0].original_url,
             categories=[category],
