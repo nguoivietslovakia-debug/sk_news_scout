@@ -543,11 +543,12 @@ class CrawlerPipelineService:
 
         logger.info("Grouped draft category {} collecting source images", category)
         # Audit 2026-12: photos from news agencies (TASR, SITA, AP...) must not be
-        # republished without a licence. Source images are used only when
-        # USE_SOURCE_IMAGES=true; otherwise an illustration is generated.
-        source_images = (
-            await CrawlerPipelineService._source_image_snapshot(raw_articles) if settings.use_source_images else []
-        )
+        # republished without a licence. Source photos are used only from sources
+        # whose config says images_allowed (licence / official permission), with the
+        # credit from image_credit; USE_SOURCE_IMAGES=true allows all sources.
+        # Otherwise an illustration is generated.
+        photo_rules = CrawlerPipelineService._photo_rules([ctx["source"] for ctx in article_contexts])
+        source_images = await CrawlerPipelineService._source_image_snapshot(raw_articles, photo_rules)
         logger.info(
             "Grouped draft category {} collected {} source images",
             category,
@@ -665,7 +666,7 @@ class CrawlerPipelineService:
                         "language": DEFAULT_REWRITE_LANGUAGE,
                         "title": rewritten.title,
                         "summary": rewritten.summary,
-                        "content": rewritten.content,
+                        "content": CrawlerPipelineService.with_photo_credit(rewritten.content, source_images),
                         "images_generated": images_generated,
                         "source_images": source_images,
                         "categories": [category],
@@ -904,17 +905,52 @@ class CrawlerPipelineService:
         return source
 
     @staticmethod
-    async def _source_image_snapshot(raw_articles: list[ArticleRaw]) -> list[dict[str, Any]]:
-        """Return verified source images with one cover selected from primary-first order."""
+    def _photo_rules(sources: list[Any]) -> dict[str, str]:
+        """Map source id -> photo credit for sources whose photos may be republished."""
+        rules: dict[str, str] = {}
+        for source in sources:
+            config = getattr(source, "config", None) or {}
+            if settings.use_source_images or config.get("images_allowed") is True:
+                credit = str(config.get("image_credit") or "").strip() or str(getattr(source, "name", "") or "")
+                rules[str(source.id)] = credit
+        return rules
+
+    @staticmethod
+    async def _source_image_snapshot(
+        raw_articles: list[ArticleRaw],
+        photo_rules: dict[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return verified source images (only from permitted sources) with one cover, primary-first."""
         images: list[dict[str, Any]] = []
         for raw_article in raw_articles:
+            source_id = str(getattr(raw_article, "source_id", "") or "")
+            if photo_rules is not None and source_id not in photo_rules:
+                continue
+            credit = (photo_rules or {}).get(source_id, "")
             for image in await ArticleRawRepository.get_images(raw_article.id):
                 serialized = source_image_service.serialize(image)
                 serialized["raw_article_id"] = str(raw_article.id)
                 serialized["image_origin"] = "source"
+                serialized["credit"] = credit
                 serialized["is_cover"] = len(images) == 0
                 images.append(serialized)
         return images
+
+    @staticmethod
+    def photo_credit_line(source_images: list[dict[str, Any]]) -> str:
+        """'Ảnh: TASR' for the cover photo taken from a permitted source, else ''."""
+        cover = next((img for img in source_images if img.get("is_cover")), source_images[0] if source_images else None)
+        if not cover or cover.get("image_origin") != "source" or not cover.get("credit"):
+            return ""
+        return f"Ảnh: {cover['credit']}"
+
+    @staticmethod
+    def with_photo_credit(content: str, source_images: list[dict[str, Any]]) -> str:
+        """Append the photo credit line to the article body once."""
+        line = CrawlerPipelineService.photo_credit_line(source_images)
+        if not line or line in (content or ""):
+            return content
+        return (content or "").rstrip() + "\n\n" + line
 
     @staticmethod
     def _max_priority(priorities: list[Priority]) -> Priority:

@@ -14,7 +14,7 @@ def _validate_source_config(config: Optional[dict]) -> Optional[dict]:
     """Reject unknown keys and invalid regexes in source crawl config."""
     if config is None:
         return None
-    allowed = {"include_pattern", "exclude_pattern", "link_selector", "max_items", "max_age_days"}
+    allowed = {"include_pattern", "exclude_pattern", "link_selector", "max_items", "max_age_days", "images_allowed", "image_credit"}
     unknown = set(config) - allowed
     if unknown:
         raise ValueError(f"Unknown config keys: {sorted(unknown)}; allowed: {sorted(allowed)}")
@@ -24,6 +24,10 @@ def _validate_source_config(config: Optional[dict]) -> Optional[dict]:
     for key in ("max_items", "max_age_days"):
         if key in config and not (isinstance(config[key], int) and 1 <= config[key] <= 200):
             raise ValueError(f"{key} must be an integer between 1 and 200")
+    if "images_allowed" in config and not isinstance(config["images_allowed"], bool):
+        raise ValueError("images_allowed must be true or false")
+    if "image_credit" in config and not (isinstance(config["image_credit"], str) and len(config["image_credit"]) <= 80):
+        raise ValueError("image_credit must be text of at most 80 characters")
     return config
 
 
