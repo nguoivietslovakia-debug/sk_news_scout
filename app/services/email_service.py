@@ -18,6 +18,7 @@ import base64
 import hashlib
 import hmac
 import smtplib
+from email.utils import formatdate, make_msgid
 import time
 from email.message import EmailMessage
 from typing import Literal, Optional
@@ -88,6 +89,10 @@ def _send_sync(subject: str, text: str, html: Optional[str]) -> None:
     message["Subject"] = subject
     message["From"] = settings.mail_from or settings.smtp_user or ""
     message["To"] = ", ".join(settings.notify_emails)
+    # Without Date / Message-ID some receiving filters silently drop the message.
+    message["Date"] = formatdate(localtime=True)
+    sender_domain = (message["From"].rsplit("@", 1)[-1] or "localhost").strip(">")
+    message["Message-ID"] = make_msgid(domain=sender_domain)
     message.set_content(text)
     if html:
         message.add_alternative(html, subtype="html")
@@ -111,6 +116,7 @@ async def send_email(subject: str, text: str, html: Optional[str] = None) -> boo
         return False
     try:
         await asyncio.to_thread(_send_sync, subject, text, html)
+        logger.info("E-mail sent to {}: {}", ", ".join(settings.notify_emails), subject)
         return True
     except Exception as exc:  # notifications must never break the crawl
         logger.warning("E-mail sending failed: {}", type(exc).__name__)

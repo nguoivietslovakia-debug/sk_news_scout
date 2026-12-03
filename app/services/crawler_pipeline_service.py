@@ -39,7 +39,7 @@ from app.repositories.generated_image_repository import GeneratedImageRepository
 from app.repositories.source_repository import SourceRepository
 from app.services.alert_service import build_run_digest, send_alert
 from app.services.email_service import send_email
-from app.services.review_notifications import build_review_email, run_label
+from app.services.review_notifications import build_digest_email, run_label
 from app.services.llm_usage_service import llm_usage_service
 from app.services.source_image_service import source_image_service
 from app.services.source_schedule_service import source_schedule_service
@@ -437,8 +437,10 @@ class CrawlerPipelineService:
             raw_articles_in_group = [ctx["raw_article"] for ctx in article_contexts]
             try:
                 logger.debug("Creating grouped draft for category {} with {} raw articles", category, len(article_contexts))
-                await CrawlerPipelineService._create_grouped_draft(category, article_contexts)
+                article = await CrawlerPipelineService._create_grouped_draft(category, article_contexts)
                 stats["drafted"] += 1
+                if getattr(article, "needs_human_review", False):
+                    stats["human_review"] += 1
                 for raw_article in raw_articles_in_group:
                     successfully_linked_raw_ids.add(str(raw_article.id))
             except Exception as exc:
@@ -768,7 +770,7 @@ class CrawlerPipelineService:
         await send_alert(message, email=False)
         if needs_review or auto_approved or is_alert:
             alerts = message.split("POZOR: ", 1)[1].split("; ") if "POZOR: " in message else []
-            subject, text, html = build_review_email(needs_review, auto_approved, alerts, run_label(started_at))
+            subject, text, html = build_digest_email(needs_review, auto_approved, alerts, run_label(started_at))
             await send_email(subject, text, html)
 
     @staticmethod
