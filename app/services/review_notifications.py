@@ -16,6 +16,13 @@ CATEGORY_LABELS = {
     "insurance": "Bảo hiểm / poistenie",
     "legal": "Pháp lý / právo",
     "jobs": "Việc làm / práca",
+    "health": "Sức khỏe / zdravie",
+    "education": "Giáo dục / vzdelávanie",
+    "business": "Kinh doanh / podnikanie",
+    "community-news": "Cộng đồng / komunita",
+    "culture": "Văn hóa / kultúra",
+    "travel": "Du lịch / cestovanie",
+    "sports": "Thể thao / šport",
 }
 
 
@@ -36,6 +43,83 @@ def _sort_key(article: Any) -> tuple:
     )
 
 
+def _verification_short(article: Any) -> str:
+    """'overenie OK' / 'fakty nesedia (2)' – one line instead of the full report."""
+    report = _verification(article)
+    if not report:
+        return ""
+    status = report[len("[verification: "):].split("]", 1)[0]
+    problems = sum(1 for line in report.splitlines() if line.lstrip().startswith("- ["))
+    if status == "passed":
+        return "overenie OK"
+    if status == "failed":
+        return f"fakty nesedia ({problems})" if problems else "fakty nesedia"
+    return f"overenie: {status}"
+
+
+def build_compact_email(
+    needs_review: Iterable[Any],
+    auto_approved: Iterable[Any],
+    alerts: list[str],
+    run_label: str,
+) -> tuple[str, str, None]:
+    """Short plain-text digest with a single link to the admin review queue.
+
+    Production 2026-12-03: the full HTML digest (~28 kB, three links per article
+    to a bare IP address) was accepted by the SMTP server but never delivered,
+    while a short plain-text message with one link was. Until the admin has a
+    domain with HTTPS this compact form is the default (EMAIL_DIGEST_MODE).
+    """
+    pending = sorted(needs_review, key=_sort_key)
+    approved = list(auto_approved)
+    subject = _subject(pending, approved, alerts)
+    lines = [f"SK Scout – beh {run_label}", ""]
+    if alerts:
+        lines += ["POZOR:"] + [f"- {item}" for item in alerts] + [""]
+    lines.append(f"Čaká na schválenie: {len(pending)}")
+    for index, article in enumerate(pending, 1):
+        flags = set(article.flags or [])
+        category = (article.categories or ["–"])[0]
+        label = CATEGORY_LABELS.get(category, category)
+        overall = float((article.scores or {}).get("overall", 0))
+        marks = [m for f, m in (("sensitive", "CITLIVÉ"), ("official_source", "ÚRAD"), ("editor_tip", "TIP")) if f in flags]
+        verification = _verification_short(article)
+        if verification:
+            marks.append(verification)
+        lines.append(f"{index}. [{label}] {article.title}")
+        lines.append(f"   skóre {overall:.0f}" + (" · " + " · ".join(marks) if marks else ""))
+    if approved:
+        lines += ["", f"Schválené automaticky: {len(approved)}"] + [f"- {a.title}" for a in approved]
+    base = (settings.admin_base_url or "").rstrip("/")
+    if base:
+        lines += ["", f"Schváliť alebo upraviť: {base}/review"]
+    return subject, "\n".join(lines), None
+
+
+def _subject(pending: list[Any], approved: list[Any], alerts: list[str]) -> str:
+    sensitive_count = sum(1 for article in pending if "sensitive" in (article.flags or []))
+    subject = f"SK Scout: {len(pending)} na schválenie"
+    if sensitive_count:
+        subject += f" ({sensitive_count} citlivé)"
+    if approved:
+        subject += f", {len(approved)} schválené automaticky"
+    if alerts:
+        subject = "POZOR – " + subject
+    return subject
+
+
+def build_digest_email(
+    needs_review: Iterable[Any],
+    auto_approved: Iterable[Any],
+    alerts: list[str],
+    run_label: str,
+):
+    """Pick the digest form by EMAIL_DIGEST_MODE ('compact' default, 'full' = one-click HTML)."""
+    if settings.email_digest_mode == "full":
+        return build_review_email(needs_review, auto_approved, alerts, run_label)
+    return build_compact_email(needs_review, auto_approved, alerts, run_label)
+
+
 def build_review_email(
     needs_review: Iterable[Any],
     auto_approved: Iterable[Any],
@@ -45,14 +129,7 @@ def build_review_email(
     """Return (subject, text, html). Sensitive topics are listed first."""
     pending = sorted(needs_review, key=_sort_key)
     approved = list(auto_approved)
-    sensitive_count = sum(1 for article in pending if "sensitive" in (article.flags or []))
-    subject = f"SK Scout: {len(pending)} na schválenie"
-    if sensitive_count:
-        subject += f" ({sensitive_count} citlivé)"
-    if approved:
-        subject += f", {len(approved)} schválené automaticky"
-    if alerts:
-        subject = "POZOR – " + subject
+    subject = _subject(pending, approved, alerts)
 
     text_lines = [f"SK Scout – {run_label}", ""]
     html_parts = [

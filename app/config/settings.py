@@ -5,7 +5,7 @@ All secrets must be supplied through environment variables.
 """
 
 from functools import lru_cache
-from typing import Optional
+from typing import Literal, Optional
 from urllib.parse import ParseResult, quote, unquote, urlparse
 
 from pydantic import Field, field_validator
@@ -74,6 +74,9 @@ class Settings(BaseSettings):
     smtp_password: Optional[str] = Field(default=None, alias="SMTP_PASSWORD")
     smtp_ssl: bool = Field(default=False, alias="SMTP_SSL")
     mail_from: Optional[str] = Field(default=None, alias="MAIL_FROM")
+    # compact = short plain text with one link to the review queue (default);
+    # full = HTML with one-click approve/reject links (use once the admin has HTTPS on a domain).
+    email_digest_mode: Literal["compact", "full"] = Field(default="compact", alias="EMAIL_DIGEST_MODE")
     notify_emails_raw: str = Field(default="", alias="NOTIFY_EMAILS")
     public_base_url: str = Field(default="http://localhost:8000", alias="PUBLIC_BASE_URL")
     admin_base_url: str = Field(default="http://localhost:5173", alias="ADMIN_BASE_URL")

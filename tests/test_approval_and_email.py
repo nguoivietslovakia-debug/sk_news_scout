@@ -113,3 +113,62 @@ def test_email_link_get_shows_page_and_post_approves(monkeypatch):
 def test_send_email_skips_without_smtp(monkeypatch):
     monkeypatch.setattr(settings, "smtp_host", None)
     assert asyncio.run(email_service.send_email("s", "t")) is False
+
+
+def test_compact_email_is_short_plain_text_with_one_link(monkeypatch):
+    from app.services import review_notifications as rn
+
+    monkeypatch.setattr(rn.settings, "admin_base_url", "http://admin.example:5173")
+    other = _article(id="art-2", title="Lễ hội Giáng sinh", categories=["culture"], flags=[], scores={"overall": 80},
+                     recommendation_reason="[verification: passed] OK: 5 claims supported.")
+    sensitive = _article()
+    subject, text, html = rn.build_compact_email([other, sensitive], [], [], "3. 12. 2026 09:00")
+    assert html is None
+    assert subject == "SK Scout: 2 na schválenie (1 citlivé)"
+    assert text.index("Hạn gia hạn cư trú") < text.index("Lễ hội Giáng sinh")
+    assert "CITLIVÉ" in text and "fakty nesedia (1)" in text and "overenie OK" in text
+    assert text.count("http") == 1 and "http://admin.example:5173/review" in text
+    assert len(text) < 2000
+
+
+def test_digest_mode_switch(monkeypatch):
+    from app.services import review_notifications as rn
+
+    monkeypatch.setattr(rn.settings, "email_digest_mode", "full")
+    assert rn.build_digest_email([_article()], [], [], "x")[2] is not None
+    monkeypatch.setattr(rn.settings, "email_digest_mode", "compact")
+    assert rn.build_digest_email([_article()], [], [], "x")[2] is None
+
+
+def test_sent_email_has_date_and_message_id(monkeypatch):
+    from app.services import email_service as es
+
+    sent = {}
+
+    class FakeSMTP:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def login(self, *a):
+            pass
+
+        def starttls(self):
+            pass
+
+        def send_message(self, message):
+            sent["m"] = message
+
+    monkeypatch.setattr(es.smtplib, "SMTP_SSL", FakeSMTP)
+    monkeypatch.setattr(es.settings, "smtp_ssl", True)
+    monkeypatch.setattr(es.settings, "smtp_host", "smtp.example")
+    monkeypatch.setattr(es.settings, "smtp_user", "news@example.sk")
+    monkeypatch.setattr(es.settings, "mail_from", "news@example.sk")
+    monkeypatch.setattr(es.settings, "notify_emails_raw", "info@example.sk")
+    es._send_sync("s", "t", None)
+    assert sent["m"]["Date"] and sent["m"]["Message-ID"].endswith("@example.sk>")
