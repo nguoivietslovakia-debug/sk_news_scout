@@ -19,9 +19,24 @@ const schema = z.object({
   crawl_weekday: z.string().optional(),
   trust_score: z.coerce.number().min(0).max(10),
   active: z.boolean(),
+  include_pattern: z.string().optional(),
+  exclude_pattern: z.string().optional(),
+  link_selector: z.string().optional(),
+  max_items: z.coerce.number().int().min(1).max(200).optional(),
 })
 
-export type SourceFormValues = z.infer<typeof schema>
+type SourceFormFields = z.infer<typeof schema>
+
+export interface SourceConfig {
+  include_pattern?: string
+  exclude_pattern?: string
+  link_selector?: string
+  max_items?: number
+}
+
+export type SourceFormValues = Omit<SourceFormFields, 'include_pattern' | 'exclude_pattern' | 'link_selector' | 'max_items'> & {
+  config: SourceConfig
+}
 
 interface SourceFormModalProps {
   open: boolean
@@ -38,7 +53,7 @@ export function SourceFormModal({ open, initialData, categories, onClose, onSubm
     reset,
     watch,
     formState: { errors, isSubmitting },
-  } = useForm<SourceFormValues>({
+  } = useForm<SourceFormFields>({
     resolver: zodResolver(schema),
     defaultValues: {
       name: '',
@@ -50,6 +65,10 @@ export function SourceFormModal({ open, initialData, categories, onClose, onSubm
       crawl_weekday: '',
       trust_score: 5,
       active: true,
+      include_pattern: '',
+      exclude_pattern: '',
+      link_selector: '',
+      max_items: 30,
     },
   })
 
@@ -64,6 +83,10 @@ export function SourceFormModal({ open, initialData, categories, onClose, onSubm
       crawl_weekday: initialData?.crawl_weekday ?? '',
       trust_score: initialData?.trust_score ?? 5,
       active: initialData?.active ?? true,
+      include_pattern: initialData?.config?.include_pattern ?? '',
+      exclude_pattern: initialData?.config?.exclude_pattern ?? '',
+      link_selector: initialData?.config?.link_selector ?? '',
+      max_items: initialData?.config?.max_items ?? 30,
     })
   }, [initialData, reset])
 
@@ -74,8 +97,15 @@ export function SourceFormModal({ open, initialData, categories, onClose, onSubm
       <form
         className="grid gap-4 md:grid-cols-2"
         onSubmit={handleSubmit(async (values) => {
+          const { include_pattern, exclude_pattern, link_selector, max_items, ...rest } = values
+          const config: SourceConfig = {}
+          if (include_pattern?.trim()) config.include_pattern = include_pattern.trim()
+          if (exclude_pattern?.trim()) config.exclude_pattern = exclude_pattern.trim()
+          if (link_selector?.trim()) config.link_selector = link_selector.trim()
+          if (max_items) config.max_items = max_items
           await onSubmit({
-            ...values,
+            ...rest,
+            config,
             crawl_weekday: values.crawl_frequency === 'daily' ? undefined : values.crawl_weekday || undefined,
           })
           onClose()
@@ -125,6 +155,16 @@ export function SourceFormModal({ open, initialData, categories, onClose, onSubm
           <option value="saturday">saturday</option>
           <option value="sunday">sunday</option>
         </Select>
+        <div className="md:col-span-2 grid gap-4 rounded-xl border border-slate-200 p-4 md:grid-cols-2">
+          <p className="md:col-span-2 text-xs text-slate-500">
+            Crawl tuning (optional). Patterns are regular expressions matched against the article URL. For listing pages a
+            CSS link selector (e.g. <code>.news-list a</code>) is more reliable than the automatic link detection.
+          </p>
+          <Input label="Include URL pattern" placeholder="e.g. sprava=" {...register('include_pattern')} />
+          <Input label="Exclude URL pattern" placeholder="e.g. /foto/|/video/" {...register('exclude_pattern')} />
+          <Input label="Link CSS selector" placeholder="e.g. .press-list a" {...register('link_selector')} />
+          <Input label="Max items per crawl" type="number" min={1} max={200} {...register('max_items')} error={errors.max_items?.message} />
+        </div>
         <Input label="Trust score" type="number" min={0} max={10} {...register('trust_score')} error={errors.trust_score?.message} />
         <label className="flex items-center gap-3 rounded-xl border border-slate-200 px-4 py-3 text-sm font-medium text-slate-700">
           <input type="checkbox" {...register('active')} />

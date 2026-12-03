@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { useMemo, useState } from 'react'
 
 import { Badge } from '../../components/ui/Badge'
+import { Button } from '../../components/ui/Button'
 import { Input } from '../../components/ui/Input'
 import { Pagination } from '../../components/ui/Pagination'
 import { Select } from '../../components/ui/Select'
@@ -12,8 +13,9 @@ import { Table } from '../../components/ui/Table'
 import { api } from '../../lib/api'
 import { formatDateTime, formatNumber } from '../../lib/format'
 import type { ApiResponse, Article, Category } from '../../types/api'
+import { TipModal } from './TipModal'
 
-type SortKey = 'title' | 'status' | 'priority' | 'recommendation' | 'overall' | 'vietnam_relevance' | 'created_at'
+type SortKey = 'attention' | 'title' | 'status' | 'priority' | 'recommendation' | 'overall' | 'vietnam_relevance' | 'created_at'
 type SortDirection = 'asc' | 'desc'
 
 const STATUS_TONE: Record<string, 'success' | 'danger' | 'warning' | 'neutral'> = {
@@ -34,8 +36,9 @@ export function ReviewQueuePage() {
   const [priority, setPriority] = useState('')
   const [category, setCategory] = useState('')
   const [search, setSearch] = useState('')
-  const [sortKey, setSortKey] = useState<SortKey>('created_at')
+  const [sortKey, setSortKey] = useState<SortKey>('attention')
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc')
+  const [tipOpen, setTipOpen] = useState(false)
 
   const articlesQuery = useQuery({
     queryKey: ['review-queue', page, status, priority, category, search],
@@ -83,10 +86,16 @@ export function ReviewQueuePage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-3xl font-semibold text-slate-950">Review queue</h1>
-        <p className="mt-1 text-sm text-slate-500">Review generated drafts, inspect scores, and open the editor.</p>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-semibold text-slate-950">Review queue</h1>
+          <p className="mt-1 text-sm text-slate-500">Review generated drafts, inspect scores, and open the editor.</p>
+        </div>
+        <Button onClick={() => setTipOpen(true)} type="button">
+          + Add tip (link)
+        </Button>
       </div>
+      <TipModal categories={categoriesQuery.data ?? []} onClose={() => setTipOpen(false)} open={tipOpen} />
 
       <div className="grid gap-4 md:grid-cols-4">
         <Select label="Status" onChange={(event) => setStatus(event.target.value)} value={status}>
@@ -134,6 +143,12 @@ export function ReviewQueuePage() {
                   {article.title}
                 </Link>
                 <p className="mt-1 text-xs text-slate-500">{article.categories.join(', ') || 'No categories'}</p>
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {article.flags?.includes('sensitive') ? <Badge tone="warning">sensitive</Badge> : null}
+                  {article.flags?.includes('official_source') ? <Badge tone="info">official source</Badge> : null}
+                  {article.flags?.includes('fact_check_failed') ? <Badge tone="danger">fact check failed</Badge> : null}
+                  {article.flags?.includes('editor_tip') ? <Badge tone="neutral">tip</Badge> : null}
+                </div>
               </td>
               <td className="px-4 py-3">
                 <div className="flex flex-wrap gap-2">
@@ -197,6 +212,13 @@ function compareArticles(left: Article, right: Article, sortKey: SortKey, direct
 }
 
 function articleSortValue(article: Article, sortKey: SortKey): number | string {
+  if (sortKey === 'attention') {
+    // Waiting sensitive topics first, then other waiting drafts, then the rest; newest first inside each group.
+    const waiting = article.status === 'draft' && article.needs_human_review
+    const sensitive = article.flags?.includes('sensitive')
+    const group = waiting && sensitive ? 3 : waiting ? 2 : 1
+    return group * 1e13 + new Date(article.created_at).getTime()
+  }
   if (sortKey === 'overall' || sortKey === 'vietnam_relevance') {
     return article.scores[sortKey] ?? Number.NEGATIVE_INFINITY
   }

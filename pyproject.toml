@@ -2,3 +2,7 @@
 tortoise_orm = "app.db.tortoise.TORTOISE_ORM"
 location = "./aerich"
 src_folder = "./."
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

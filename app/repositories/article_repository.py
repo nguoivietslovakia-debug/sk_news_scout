@@ -87,6 +87,15 @@ class ArticleProcessedRepository:
     PUBLIC_STATUSES = [ProcessedStatus.APPROVED, ProcessedStatus.PUBLISHED]
 
     @staticmethod
+    def public_statuses() -> list[ProcessedStatus]:
+        """Statuses visible on the public API (PUBLIC_INCLUDE_APPROVED controls `approved`)."""
+        from app.config.settings import settings
+
+        if settings.public_include_approved:
+            return [ProcessedStatus.APPROVED, ProcessedStatus.PUBLISHED]
+        return [ProcessedStatus.PUBLISHED]
+
+    @staticmethod
     async def create_one(
         data: dict[str, Any],
         using_db: BaseDBAsyncClient | None = None,
@@ -120,7 +129,7 @@ class ArticleProcessedRepository:
         """Return one article by slug."""
         query = ArticleProcessed.filter(slug=slug)
         if public_only:
-            query = query.filter(status__in=ArticleProcessedRepository.PUBLIC_STATUSES)
+            query = query.filter(status__in=ArticleProcessedRepository.public_statuses())
         return await query.first()
 
     @staticmethod
@@ -133,11 +142,12 @@ class ArticleProcessedRepository:
         date: Optional[date] = None,
         have_image: Optional[bool] = None,
         public_only: bool = False,
+        review_first: bool = False,
     ) -> tuple[list[ArticleProcessed], int]:
         """Return filtered processed articles."""
         query = ArticleProcessed.all()
         if public_only:
-            query = query.filter(status__in=ArticleProcessedRepository.PUBLIC_STATUSES)
+            query = query.filter(status__in=ArticleProcessedRepository.public_statuses())
         if status is not None:
             query = query.filter(status=status)
         if category:
@@ -153,13 +163,15 @@ class ArticleProcessedRepository:
         if have_image:
             query = query.filter(source_images__contains=[{"is_cover": True}])
         total = await query.count()
-        rows = await query.order_by("-published_at", "-created_at").offset(pagination.offset).limit(pagination.limit)
+        # Admin review list: drafts waiting for a human first, newest first.
+        ordering = ("-needs_human_review", "-created_at") if review_first else ("-published_at", "-created_at")
+        rows = await query.order_by(*ordering).offset(pagination.offset).limit(pagination.limit)
         return rows, total
 
     @staticmethod
     async def get_feed(limit: int, categories: Optional[list[str]] = None) -> list[ArticleProcessed]:
         """Return public feed rows."""
-        query = ArticleProcessed.filter(status__in=ArticleProcessedRepository.PUBLIC_STATUSES)
+        query = ArticleProcessed.filter(status__in=ArticleProcessedRepository.public_statuses())
         if categories:
             query = query.filter(Q(*[Q(categories__contains=[category]) for category in categories], join_type="OR"))
         return await query.order_by("-published_at", "-created_at").limit(limit)

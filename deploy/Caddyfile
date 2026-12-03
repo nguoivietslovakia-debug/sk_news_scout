@@ -1,0 +1,36 @@
+# SK Scout - production reverse proxy (audit 2026-12).
+# SCOUT_DOMAIN (e.g. scout.nguoiviet.sk) must point to this server (DNS A record).
+# Caddy obtains and renews the Let's Encrypt certificate automatically.
+# ADMIN_ALLOWED_IPS: space-separated IPs/CIDRs allowed to use the admin + admin API.
+{$SCOUT_DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	# Public read API, WordPress callback (has its own key), media and health.
+	@public path /api/* /media/* /health
+	handle @public {
+		reverse_proxy app:8000
+	}
+
+	# Editorial staff only.
+	@staff remote_ip {$ADMIN_ALLOWED_IPS}
+	handle @staff {
+		handle /admin/* {
+			reverse_proxy app:8000
+		}
+		handle {
+			root * /srv/admin
+			try_files {path} /index.html
+			file_server
+		}
+	}
+
+	handle {
+		respond "Forbidden" 403
+	}
+}

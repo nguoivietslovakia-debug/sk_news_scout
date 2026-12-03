@@ -81,6 +81,7 @@ class ArticleRewriter:
         source_articles: list[RewriteSourceArticle] | None = None,
         request_image_prompt: bool = False,
         correlation_id: UUID | None = None,
+        editor_note: str | None = None,
     ) -> RewrittenArticle:
         """Rewrite article with OpenAI and return structured editorial text."""
         if self.client is None:
@@ -95,6 +96,7 @@ class ArticleRewriter:
             output_language,
             source_articles=source_articles,
             request_image_prompt=request_image_prompt,
+            editor_note=editor_note,
         )
         prompt_hash = self.prompt_hash(prompt)
         attempt = await llm_usage_service.start_attempt(
@@ -134,7 +136,8 @@ class ArticleRewriter:
         source_urls = [article.source_url for article in source_articles] if source_articles else [source_url]
         parsed = self._ensure_source_citations(parsed, source_urls)
         if request_image_prompt and not (parsed.image_prompt or "").strip():
-            raise RewriteError("OpenAI did not return the required image prompt")
+            # Audit 2026-12: do not throw away a finished rewrite for a missing prompt.
+            parsed.image_prompt = f"Neutral editorial illustration, no text, no logos, no real persons: {parsed.title}"
         if not request_image_prompt:
             parsed.image_prompt = None
         usage = completion.usage
@@ -175,7 +178,7 @@ class ArticleRewriter:
     @staticmethod
     def make_slug(title: str) -> str:
         """Return ASCII URL slug."""
-        return slugify(title, max_length=80) or "tin-slovakia"
+        return slugify(title, max_length=60, word_boundary=True) or "tin-slovakia"
 
     def _build_prompt(
         self,
@@ -187,6 +190,7 @@ class ArticleRewriter:
         output_language: Language,
         source_articles: list[RewriteSourceArticle] | None = None,
         request_image_prompt: bool = False,
+        editor_note: str | None = None,
     ) -> str:
         """Build editorial rewrite prompt."""
         importance_instruction = ""
@@ -213,12 +217,16 @@ class ArticleRewriter:
             "Prioritize practical meaning for Vietnamese people living in Slovakia. Every article must clearly answer: "
             "What happened? Who is affected? What should Vietnamese readers know or do? Minimize administrative jargon; "
             "explain necessary official terms simply. Write concise, mobile-readable paragraphs.\n"
-            "Create one category catch-up article from all provided sources. Identify distinct topic clusters inside "
-            "the source articles. If sources cover multiple topics, use clear section headings and give each topic its "
-            "own section. Merge overlapping sources into the same section, but keep unrelated topics as separate "
-            "sections within the same article. If multiple reliable sources cover the same event, synthesize them into "
-            "one unified article. If all sources cover one topic, write one normal article without forcing artificial "
-            "sections. Cite the relevant source URLs in every section and list sources at the end of the article.\n"
+            "Write about ONE event or topic only: the most important one for Vietnamese readers in Slovakia among the "
+            "provided sources. Ignore sources about other topics. Never write a catch-up/round-up of unrelated news.\n"
+            "Title: concrete (who, what, where), max 70 characters, never start with 'Tổng hợp', 'Cập nhật' or "
+            "'Tin tức'. Use Vietnamese names for countries (e.g. Hungary, not Maďarsko) and explain Slovak offices "
+            "in Vietnamese on first mention.\n"
+            "Structure of content (Markdown): a 2-sentence lead; '## Điều gì xảy ra'; '## Ảnh hưởng đến người Việt' "
+            "with concrete deadlines, obligations, amounts or where to go; '## Nguồn' as a list 'Medium – title – URL'. "
+            "If you cannot state any concrete impact for Vietnamese residents, set publish_recommendation to review.\n"
+            "Never name private persons in connection with illness, death, crime or accidents; never name children.\n"
+            "Cite only the sources you actually used.\n"
             "Also return internal editorial metadata that is not part of the public article body: "
             "what_happened (answer \"Chuyện gì đã xảy ra?\"), "
             "impact_to_vietnamese_in_slovakia (answer \"Việc này ảnh hưởng gì đến người Việt tại Slovakia?\"), "
@@ -230,7 +238,13 @@ class ArticleRewriter:
             "Keep title short and natural, ideally under 90 characters. Keep seo_title short for search, ideally under "
             "70 characters. Keep seo_description to one compact sentence, ideally under 155 characters.\n"
             f"{importance_instruction}\n"
-            f"Categories: {categories}\n"
+            + (
+                "Editor's instruction for this article (focus/angle only; it is NOT a source of facts, never take "
+                f"facts from it): {editor_note.strip()[:500]}\n"
+                if editor_note and editor_note.strip()
+                else ""
+            )
+            + f"Categories: {categories}\n"
             f"Working title: {title}\n"
             f"Source articles:\n{source_block}"
         )
@@ -274,7 +288,11 @@ class ArticleRewriter:
     @staticmethod
     def _ensure_source_citations(article: RewrittenArticle, source_urls: list[str]) -> RewrittenArticle:
         """Append any source URLs omitted by the LLM output."""
-        missing_urls = [source_url for source_url in source_urls if source_url and source_url not in article.content]
+        # Audit 2026-12: append a fallback only when the model cited no source at
+        # all (previously every unused URL was appended -> duplicate "Nguồn:" lines).
+        if any(source_url and source_url in article.content for source_url in source_urls):
+            return article
+        missing_urls = [source_url for source_url in source_urls if source_url]
         if not missing_urls:
             return article
         article.content = f"{article.content.rstrip()}\n\nNguồn: {', '.join(missing_urls)}"

@@ -167,6 +167,9 @@ class LLMUsageService:
             return ZERO_COST, "missing"
         if not token_details and prompt_tokens == 0 and completion_tokens == 0:
             return ZERO_COST, "unavailable"
+        if model.startswith("text-embedding"):
+            cost = Decimal(prompt_tokens) * Decimal(str(pricing["input"])) / MILLION
+            return cost.quantize(ZERO_COST), "exact"
         if model.startswith("gpt"):
             cached = max(token_details.get("cached_input_tokens", 0), 0)
             uncached = max(prompt_tokens - cached, 0)

@@ -25,5 +25,8 @@ class Source(Model):
     crawl_weekday = fields.CharEnumField(Weekday, null=True)
     trust_score = fields.IntField(default=5)
     active = fields.BooleanField(default=True)
+    # Per-source crawl tuning (include_pattern, exclude_pattern, link_selector,
+    # max_items, max_age_days) - see app/crawler/rss.py SourceConfig.
+    config = fields.JSONField(default=dict)
     created_at = fields.DatetimeField(auto_now_add=True)
     last_crawled_at = fields.DatetimeField(null=True)

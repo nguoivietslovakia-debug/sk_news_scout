@@ -25,9 +25,12 @@ async def register(
 ) -> JSONResponse:
     """Register a user and return access/refresh tokens."""
     try:
-        if payload.role == User.Role.ADMIN and not await _is_admin_registration_authorized(authorization, x_user_role):
+        # SECURITY: public self-registration is disabled. Every new account
+        # (admin, editor or viewer) must be created by a logged-in admin.
+        # The first admin is created with the seed/CLI script on the server.
+        if not await _is_admin_registration_authorized(authorization, x_user_role):
             return error_response(
-                "Admin registration requires an admin access token or bootstrap admin header",
+                "Registration requires an admin access token",
                 status.HTTP_403_FORBIDDEN,
             )
 
@@ -90,10 +93,12 @@ async def me(user: User = Depends(get_current_user)) -> JSONResponse:
 
 
 async def _is_admin_registration_authorized(authorization: Optional[str], x_user_role: Optional[str]) -> bool:
-    """Return whether admin registration is authorized."""
-    if x_user_role == User.Role.ADMIN.value:
-        return True
+    """Return whether admin registration is authorized.
 
+    SECURITY: the former ``x-user-role: admin`` header bypass was removed – any
+    anonymous client could send it and create an admin account. Only a valid
+    admin access token may create admin users. ``x_user_role`` is ignored.
+    """
     if not authorization:
         return False
     scheme, _, token = authorization.partition(" ")

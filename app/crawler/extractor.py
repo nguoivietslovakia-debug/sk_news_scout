@@ -11,6 +11,11 @@ from pydantic import BaseModel, Field
 
 
 MAX_SOURCE_METADATA_ITEMS = 30
+MIN_ARTICLE_TEXT_CHARS = 400
+
+
+class ShortTextError(ValueError):
+    """Extracted text is a teaser only (paywall or JavaScript-rendered page)."""
 
 
 class SourceImageCandidate(BaseModel):
@@ -41,27 +46,69 @@ class ArticleExtractor:
 
     @staticmethod
     async def extract(url: str, fallback_title: str = "", fallback_summary: str = "") -> ExtractedArticle:
-        """Fetch a page and return extracted title, text, and raw HTML."""
-        async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
-            response = await client.get(url, headers={"User-Agent": "NguoiViet.sk crawler/1.0"})
-            response.raise_for_status()
+        """Fetch a page and return extracted title, text, publication date and raw HTML."""
+        from app.crawler.rss import http_get
+
+        response = await http_get(url)
 
         soup = BeautifulSoup(response.text, "html.parser")
+        json_ld = ArticleExtractor._json_ld_payloads(soup)
+        published_at = ArticleExtractor._extract_published_at(soup, json_ld)
+        json_ld_body = ArticleExtractor._json_ld_article_body(json_ld)
         for element in soup(["script", "style", "noscript"]):
             element.decompose()
 
         title = fallback_title or ArticleExtractor._extract_title(soup)
-        text = ArticleExtractor._extract_text(soup) or fallback_summary
+        html_text = ArticleExtractor._extract_text(soup)
+        # Audit 2026-12: prefer the publisher's own JSON-LD articleBody when it is
+        # longer than what the <p> heuristic found (common on news sites).
+        text = json_ld_body if len(json_ld_body) > len(html_text) else html_text
+        text = text or fallback_summary
+        if len(text) < MIN_ARTICLE_TEXT_CHARS:
+            # Paywalled or JS-only pages yield a teaser; refuse to rewrite a teaser.
+            raise ShortTextError(f"Extracted text too short ({len(text)} chars) - paywall or JS-rendered page: {url}")
         source_categories, source_tags = ArticleExtractor._extract_source_metadata(soup)
         text = ArticleExtractor.prepend_source_metadata(text, source_categories, source_tags)
         return ExtractedArticle(
             title=title,
             text=text,
             raw_html=response.text,
+            published_at=published_at,
             source_categories=source_categories,
             source_tags=source_tags,
             image_candidates=ArticleExtractor._extract_image_candidates(soup, str(response.url)),
         )
+
+    @staticmethod
+    def _extract_published_at(soup: BeautifulSoup, json_ld: list[dict]) -> Optional[datetime]:
+        """Return the publication time from meta tags, JSON-LD or <time> elements."""
+        from app.crawler.rss import parse_datetime
+
+        selectors = (
+            'meta[property="article:published_time"]',
+            'meta[name="article:published_time"]',
+            'meta[itemprop="datePublished"]',
+            'meta[name="pubdate"]',
+            'meta[name="date"]',
+            'meta[property="og:updated_time"]',
+        )
+        for selector in selectors:
+            meta = soup.select_one(selector)
+            if meta is not None and (value := parse_datetime(str(meta.get("content") or ""))):
+                return value
+        for payload in json_ld:
+            if value := parse_datetime(str(payload.get("datePublished") or "")):
+                return value
+        time_tag = soup.find("time", attrs={"datetime": True})
+        if time_tag is not None:
+            return parse_datetime(str(time_tag.get("datetime")))
+        return None
+
+    @staticmethod
+    def _json_ld_article_body(json_ld: list[dict]) -> str:
+        """Return the longest JSON-LD articleBody, if the publisher provides one."""
+        bodies = [str(payload.get("articleBody") or "").strip() for payload in json_ld]
+        return max(bodies, key=len, default="")
 
     @staticmethod
     def prepend_source_metadata(text: str, categories: list[str], tags: list[str]) -> str:

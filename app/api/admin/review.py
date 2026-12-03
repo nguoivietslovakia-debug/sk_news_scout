@@ -36,6 +36,7 @@ async def list_review_articles(
         priority=priority.value if priority else None,
         search_query=search,
         public_only=False,
+        review_first=True,
     )
     data = [await article_serializer.serialize_processed_admin(row) for row in rows]
     return success_response(data, "Review articles retrieved successfully", pagination_meta(page, size, total))
