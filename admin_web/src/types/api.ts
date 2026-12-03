@@ -60,6 +60,8 @@ export interface Source {
     link_selector?: string
     max_items?: number
     max_age_days?: number
+    images_allowed?: boolean
+    image_credit?: string
   }
   created_at: string
   last_crawled_at: string | null

@@ -23,6 +23,8 @@ const schema = z.object({
   exclude_pattern: z.string().optional(),
   link_selector: z.string().optional(),
   max_items: z.coerce.number().int().min(1).max(200).optional(),
+  images_allowed: z.boolean(),
+  image_credit: z.string().max(80).optional(),
 })
 
 type SourceFormFields = z.infer<typeof schema>
@@ -32,9 +34,14 @@ export interface SourceConfig {
   exclude_pattern?: string
   link_selector?: string
   max_items?: number
+  images_allowed?: boolean
+  image_credit?: string
 }
 
-export type SourceFormValues = Omit<SourceFormFields, 'include_pattern' | 'exclude_pattern' | 'link_selector' | 'max_items'> & {
+export type SourceFormValues = Omit<
+  SourceFormFields,
+  'include_pattern' | 'exclude_pattern' | 'link_selector' | 'max_items' | 'images_allowed' | 'image_credit'
+> & {
   config: SourceConfig
 }
 
@@ -69,6 +76,8 @@ export function SourceFormModal({ open, initialData, categories, onClose, onSubm
       exclude_pattern: '',
       link_selector: '',
       max_items: 30,
+      images_allowed: false,
+      image_credit: '',
     },
   })
 
@@ -87,6 +96,8 @@ export function SourceFormModal({ open, initialData, categories, onClose, onSubm
       exclude_pattern: initialData?.config?.exclude_pattern ?? '',
       link_selector: initialData?.config?.link_selector ?? '',
       max_items: initialData?.config?.max_items ?? 30,
+      images_allowed: initialData?.config?.images_allowed ?? false,
+      image_credit: initialData?.config?.image_credit ?? '',
     })
   }, [initialData, reset])
 
@@ -97,12 +108,14 @@ export function SourceFormModal({ open, initialData, categories, onClose, onSubm
       <form
         className="grid gap-4 md:grid-cols-2"
         onSubmit={handleSubmit(async (values) => {
-          const { include_pattern, exclude_pattern, link_selector, max_items, ...rest } = values
+          const { include_pattern, exclude_pattern, link_selector, max_items, images_allowed, image_credit, ...rest } = values
           const config: SourceConfig = {}
           if (include_pattern?.trim()) config.include_pattern = include_pattern.trim()
           if (exclude_pattern?.trim()) config.exclude_pattern = exclude_pattern.trim()
           if (link_selector?.trim()) config.link_selector = link_selector.trim()
           if (max_items) config.max_items = max_items
+          if (images_allowed) config.images_allowed = true
+          if (image_credit?.trim()) config.image_credit = image_credit.trim()
           await onSubmit({
             ...rest,
             config,
@@ -164,6 +177,17 @@ export function SourceFormModal({ open, initialData, categories, onClose, onSubm
           <Input label="Exclude URL pattern" placeholder="e.g. /foto/|/video/" {...register('exclude_pattern')} />
           <Input label="Link CSS selector" placeholder="e.g. .press-list a" {...register('link_selector')} />
           <Input label="Max items per crawl" type="number" min={1} max={200} {...register('max_items')} error={errors.max_items?.message} />
+        </div>
+        <div className="md:col-span-2 grid gap-4 rounded-xl border border-slate-200 p-4 md:grid-cols-2">
+          <p className="md:col-span-2 text-xs text-slate-500">
+            Photos. Enable only when you have a licence or the publisher's permission to republish its photos. The credit is
+            added under the article (e.g. <code>Ảnh: TASR</code>). Otherwise an illustration is generated.
+          </p>
+          <label className="flex items-center gap-3 rounded-xl border border-slate-200 px-4 py-3 text-sm font-medium text-slate-700">
+            <input type="checkbox" {...register('images_allowed')} />
+            Photos may be used (licence / permission)
+          </label>
+          <Input label="Photo credit" placeholder="e.g. TASR" {...register('image_credit')} error={errors.image_credit?.message} />
         </div>
         <Input label="Trust score" type="number" min={0} max={10} {...register('trust_score')} error={errors.trust_score?.message} />
         <label className="flex items-center gap-3 rounded-xl border border-slate-200 px-4 py-3 text-sm font-medium text-slate-700">
