@@ -19,7 +19,7 @@ export function MarkdownEditor({ value, onChange }: MarkdownEditorProps) {
   }, [value])
 
   return (
-    <div className="grid min-h-[520px] overflow-hidden rounded-xl border border-slate-200 bg-white lg:grid-cols-2">
+    <div className="grid min-h-[520px] min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white lg:grid-cols-2">
       <div className="flex min-h-[520px] flex-col border-b border-slate-200 lg:border-b-0 lg:border-r">
         <div className="border-b border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
           Markdown
@@ -36,7 +36,7 @@ export function MarkdownEditor({ value, onChange }: MarkdownEditorProps) {
           Preview
         </div>
         <div
-          className="markdown-preview min-h-[480px] flex-1 overflow-auto p-4 text-sm leading-6 text-slate-800"
+          className="markdown-preview min-h-[480px] flex-1 overflow-auto break-words p-4 text-sm leading-6 text-slate-800 [overflow-wrap:anywhere]"
           dangerouslySetInnerHTML={{ __html: sanitizedPreview }}
         />
       </div>

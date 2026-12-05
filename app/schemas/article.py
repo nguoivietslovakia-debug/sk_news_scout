@@ -31,6 +31,7 @@ class ProcessedArticleResponse(BaseModel):
     title: str
     summary: str
     content: str
+    content_html: str = ""
     images_generated: dict[str, Any]
     source_images: list[dict[str, Any]]
     categories: list[str]

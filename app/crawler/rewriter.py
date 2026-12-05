@@ -194,8 +194,8 @@ class ArticleRewriter:
     ) -> str:
         """Build editorial rewrite prompt."""
         importance_instruction = ""
-        if priority in {Priority.HIGH, Priority.HOT_NEWS}:
-            importance_instruction = 'Include a short section titled "Tại sao điều này quan trọng với bạn?".'
+        # Audit 2026-12: the extra "Tại sao điều này quan trọng với bạn?" section was
+        # where the model invented advice -> most fact checks failed. Dropped.
         source_block = ArticleRewriter._source_articles_block(title, text, source_url, source_articles)
         audience_instruction = ArticleRewriter._audience_instruction(output_language)
         image_instruction = ""
@@ -214,16 +214,26 @@ class ArticleRewriter:
             "Use only verified facts from the provided source materials. Do not invent dates, numbers, names, "
             "policy facts, quotes, context, or next steps. Do not speculate or add personal opinions.\n"
             "Avoid clickbait and never use these phrases: gây sốc, không thể tin nổi, ai cũng bất ngờ, bạn phải xem ngay.\n"
-            "Prioritize practical meaning for Vietnamese people living in Slovakia. Every article must clearly answer: "
-            "What happened? Who is affected? What should Vietnamese readers know or do? Minimize administrative jargon; "
-            "explain necessary official terms simply. Write concise, mobile-readable paragraphs.\n"
+            "Prioritize practical meaning for Vietnamese people living in Slovakia: what happened and who is affected. "
+            "Minimize administrative jargon; explain necessary official terms simply. Write concise, mobile-readable "
+            "paragraphs.\n"
+            "STRICT SOURCING (a second model checks every sentence against the sources; unsupported sentences block "
+            "publication): every sentence must be directly supported by the source articles. Do NOT add advice, tips, "
+            "recommendations, warnings or calls to action (e.g. 'check your bank account', 'contact the office', "
+            "'be careful', 'follow the news') unless the source itself says so. Do NOT claim that Vietnamese people "
+            "are affected, targeted or interested unless the source says so; instead state factually which group the "
+            "source names (e.g. 'all pensioners in Slovakia', 'Slovak citizens abroad'). Do NOT evaluate importance "
+            "('this is important support'). Keep tense exact: 'will sign' is not 'signed'. Fewer sentences are "
+            "better than one unsupported sentence.\n"
             "Write about ONE event or topic only: the most important one for Vietnamese readers in Slovakia among the "
             "provided sources. Ignore sources about other topics. Never write a catch-up/round-up of unrelated news.\n"
             "Title: concrete (who, what, where), max 70 characters, never start with 'Tổng hợp', 'Cập nhật' or "
             "'Tin tức'. Use Vietnamese names for countries (e.g. Hungary, not Maďarsko) and explain Slovak offices "
             "in Vietnamese on first mention.\n"
             "Structure of content (Markdown): a 2-sentence lead; '## Điều gì xảy ra'; '## Ảnh hưởng đến người Việt' "
-            "with concrete deadlines, obligations, amounts or where to go; '## Nguồn' as a list 'Medium – title – URL'. "
+            "with only the concrete deadlines, obligations, amounts, conditions or places that the source states and "
+            "which group of residents they apply to; '## Nguồn' as a Markdown list, one line per source used: "
+            "'- Medium – [original article title](URL)'. Never write a bare URL. "
             "If you cannot state any concrete impact for Vietnamese residents, set publish_recommendation to review.\n"
             "Never name private persons in connection with illness, death, crime or accidents; never name children.\n"
             "Cite only the sources you actually used.\n"

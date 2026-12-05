@@ -12,7 +12,7 @@ import {
 } from 'lucide-react'
 import { NavLink } from 'react-router-dom'
 
-const navItems = [
+export const navItems = [
   { to: '/', label: 'Dashboard', icon: Gauge },
   { to: '/sources', label: 'Sources', icon: Boxes },
   { to: '/raw', label: 'Raw articles', icon: Newspaper },
@@ -53,5 +53,28 @@ export function Sidebar() {
         ))}
       </nav>
     </aside>
+  )
+}
+
+/** Mobile/tablet navigation: the sidebar is hidden below lg, so without this there was no menu on a phone. */
+export function MobileNav() {
+  return (
+    <nav className="flex gap-1 overflow-x-auto border-b border-slate-200 bg-slate-950 px-2 py-2 lg:hidden">
+      {navItems.map(({ to, label, icon: Icon }) => (
+        <NavLink
+          className={({ isActive }) =>
+            `flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium ${
+              isActive ? 'bg-slate-800 text-white' : 'text-slate-300'
+            }`
+          }
+          end={to === '/'}
+          key={to}
+          to={to}
+        >
+          <Icon className="h-4 w-4" />
+          {label}
+        </NavLink>
+      ))}
+    </nav>
   )
 }
