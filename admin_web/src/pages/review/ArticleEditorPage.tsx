@@ -204,14 +204,14 @@ export function ArticleEditorPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 pb-24 sm:pb-0">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <Link className="inline-flex items-center gap-2 text-sm font-medium text-slate-500 hover:text-slate-900" to="/review">
             <ArrowLeft className="h-4 w-4" />
             Back to queue
           </Link>
-          <h1 className="mt-3 text-3xl font-semibold text-slate-950">{article.title}</h1>
+          <h1 className="mt-3 break-words text-xl font-semibold text-slate-950 sm:text-3xl">{article.title}</h1>
           <p className="mt-1 text-sm text-slate-500">Edit generated content, metadata, and publishing state.</p>
         </div>
         <Button onClick={() => setHistoryOpen(true)} variant="ghost">
@@ -221,7 +221,7 @@ export function ArticleEditorPage() {
       </div>
 
       <form
-        className="grid gap-6 xl:grid-cols-[1.1fr,1fr]"
+        className="grid min-w-0 gap-6 xl:grid-cols-[1.1fr,1fr] [&>*]:min-w-0"
         onSubmit={handleSubmit(async (values) => {
           await saveMutation.mutateAsync(values)
         })}
@@ -377,25 +377,33 @@ export function ArticleEditorPage() {
           </div>
         </section>
 
-        <div className="sticky bottom-4 col-span-full flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-4 shadow-lg">
-          <div>
-            <p className="text-sm font-medium text-slate-900">{formState.isDirty ? 'Unsaved changes' : 'All changes saved'}</p>
-            {error ? <p className="text-sm text-rose-600">{error}</p> : null}
+        {/* Phone: fixed full-width bar at the bottom, Approve first and large enough to tap.
+            Desktop: unchanged sticky card. */}
+        <div className="fixed inset-x-0 bottom-0 z-30 flex flex-col gap-2 border-t border-slate-200 bg-white px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 shadow-[0_-4px_16px_rgba(15,23,42,0.08)] sm:sticky sm:bottom-4 sm:col-span-full sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-3 sm:rounded-2xl sm:border sm:px-5 sm:py-4 sm:shadow-lg">
+          <div className="flex items-center justify-between gap-2 sm:block">
+            <p className="text-xs font-medium text-slate-900 sm:text-sm">{formState.isDirty ? 'Unsaved changes' : 'All changes saved'}</p>
+            {error ? <p className="text-xs text-rose-600 sm:text-sm">{error}</p> : null}
           </div>
-          <div className="flex flex-wrap gap-3">
-            <Button disabled={saveMutation.isPending} type="submit" variant="secondary">
-              {saveMutation.isPending ? 'Saving...' : 'Save'}
-            </Button>
-            <Button disabled={actionMutation.isPending} onClick={() => actionMutation.mutate('approve')} type="button" variant="ghost">
+          <div className="grid grid-cols-3 gap-2 sm:flex sm:flex-wrap sm:gap-3">
+            <Button
+              className="order-1 sm:order-2"
+              disabled={actionMutation.isPending || formState.isDirty}
+              onClick={() => actionMutation.mutate('approve')}
+              title={formState.isDirty ? 'Save changes first' : undefined}
+              type="button"
+            >
               Approve
             </Button>
-            <Button disabled={actionMutation.isPending} onClick={() => actionMutation.mutate('reject')} type="button" variant="danger">
+            <Button className="order-2 sm:order-1" disabled={saveMutation.isPending} type="submit" variant="secondary">
+              {saveMutation.isPending ? 'Saving...' : 'Save'}
+            </Button>
+            <Button className="order-3" disabled={actionMutation.isPending} onClick={() => actionMutation.mutate('reject')} type="button" variant="danger">
               Reject
             </Button>
-            <Button disabled={actionMutation.isPending} onClick={() => actionMutation.mutate('publish')} type="button">
+            <Button className="order-4 hidden sm:inline-flex" disabled={actionMutation.isPending} onClick={() => actionMutation.mutate('publish')} type="button" variant="ghost">
               Publish
             </Button>
-            <Button onClick={() => navigate('/review')} type="button" variant="ghost">
+            <Button className="order-5 hidden sm:inline-flex" onClick={() => navigate('/review')} type="button" variant="ghost">
               Close
             </Button>
           </div>
