@@ -11,6 +11,7 @@ from fastapi import APIRouter
 from fastapi.responses import HTMLResponse
 
 from app.config.constants import ProcessedStatus
+from app.crawler.language_check import NOT_VIETNAMESE_MESSAGE, processed_article_language_problems
 from app.models.article import ArticleProcessed
 from app.repositories.audit_repository import AuditLogRepository
 from app.services.email_service import admin_url, read_action_token
@@ -75,6 +76,12 @@ async def perform_action(token: str) -> HTMLResponse:
     state = article.status.value if hasattr(article.status, "value") else str(article.status)
     if state != ProcessedStatus.DRAFT.value:
         return _page("Už vybavené", f"<h2>{escape(article.title)}</h2><p>Stav: <strong>{escape(state)}</strong>.</p>")
+    if action == "approve" and (problems := processed_article_language_problems(article)):
+        return _page(
+            "Nedá sa schváliť",
+            f"<h2>{escape(article.title)}</h2><p>{escape(NOT_VIETNAMESE_MESSAGE.format(fields=', '.join(problems)))}</p>",
+            422,
+        )
     if action == "approve":
         article.status = ProcessedStatus.APPROVED
         article.needs_human_review = False
