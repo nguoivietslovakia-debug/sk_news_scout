@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from app.api.deps import get_current_user, require_admin
 from app.api.responses import error_response, pagination_meta, success_response
 from app.config.constants import Priority, ProcessedStatus
+from app.crawler.language_check import NOT_VIETNAMESE_MESSAGE, processed_article_language_problems
 from app.models.user import User
 from app.repositories.article_repository import ArticleProcessedRepository
 from app.repositories.audit_repository import AuditLogRepository
@@ -105,6 +106,12 @@ async def update_cover_image(
 @router.post("/{article_id}/approve")
 async def approve_article(article_id: str, user: User = Depends(get_current_user)) -> JSONResponse:
     """Approve an article without marking it published."""
+    current = await ArticleProcessedRepository.get_one(article_id)
+    if current is None:
+        return error_response("Article not found", status.HTTP_404_NOT_FOUND)
+    problems = processed_article_language_problems(current)
+    if problems:
+        return error_response(NOT_VIETNAMESE_MESSAGE.format(fields=", ".join(problems)), status.HTTP_422_UNPROCESSABLE_ENTITY)
     article = await ArticleProcessedRepository.update(
         article_id,
         {"status": ProcessedStatus.APPROVED, "needs_human_review": False},
@@ -140,6 +147,12 @@ async def reject_article(article_id: str, user: User = Depends(get_current_user)
 @router.post("/{article_id}/publish")
 async def publish_article(article_id: str, user: User = Depends(get_current_user)) -> JSONResponse:
     """Publish an approved article."""
+    current = await ArticleProcessedRepository.get_one(article_id)
+    if current is None:
+        return error_response("Article not found", status.HTTP_404_NOT_FOUND)
+    problems = processed_article_language_problems(current)
+    if problems:
+        return error_response(NOT_VIETNAMESE_MESSAGE.format(fields=", ".join(problems)), status.HTTP_422_UNPROCESSABLE_ENTITY)
     article = await ArticleProcessedRepository.update(
         article_id,
         {

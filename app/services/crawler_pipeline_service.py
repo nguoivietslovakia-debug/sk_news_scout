@@ -23,6 +23,7 @@ from app.crawler.clustering import event_clusterer, is_repeat_of_recent
 from app.crawler.classifier import ClassificationCategory, ClassificationInput, ClassificationResult, article_classifier
 from app.crawler.extractor import ShortTextError, article_extractor
 from app.crawler.image_generator import GeneratedImageResult, image_generator
+from app.crawler.language_check import check_vietnamese_article
 from app.crawler.rewriter import ArticleRewriter, RewriteSourceArticle, article_rewriter
 from app.crawler.rss import ArticleCandidate, SourceConfig, listing_page_fetcher, rss_fetcher, sitemap_fetcher
 from app.config.settings import settings
@@ -583,6 +584,56 @@ class CrawlerPipelineService:
             correlation_id=correlation_id,
             editor_note=editor_note,
         )
+        # 2026-12: drafts with Slovak title/text reached the Vietnamese site. Check the language
+        # deterministically; retry the rewrite once, otherwise the draft must wait for an editor.
+        language_check = check_vietnamese_article(
+            title=rewritten.title,
+            summary=rewritten.summary,
+            content=rewritten.content,
+            seo_title=rewritten.seo_title,
+            seo_description=rewritten.seo_description,
+        )
+        if not language_check.ok:
+            logger.warning(
+                "Grouped draft category {} rewrite not in Vietnamese ({}); retrying once",
+                category,
+                ", ".join(language_check.problems),
+            )
+            retry_note = (
+                ((editor_note or "").strip() + "\n").lstrip()
+                + "LANGUAGE: the previous attempt was not in Vietnamese. Write title, summary, content, seo_title, "
+                "seo_description and tags ONLY in Vietnamese (tiếng Việt); keep Slovak words only for proper names."
+            )
+            try:
+                rewritten = await article_rewriter.rewrite(
+                    title=raw_articles[0].title_original,
+                    text="\n\n".join(raw_article.text_original for raw_article in raw_articles),
+                    source_url=raw_articles[0].original_url,
+                    categories=[category],
+                    priority=priority,
+                    output_language=DEFAULT_REWRITE_LANGUAGE,
+                    source_articles=source_articles,
+                    request_image_prompt=not source_images,
+                    correlation_id=correlation_id,
+                    editor_note=retry_note,
+                )
+            except Exception:
+                logger.exception("Grouped draft category {} language retry failed; keeping first draft", category)
+            language_check = check_vietnamese_article(
+                title=rewritten.title,
+                summary=rewritten.summary,
+                content=rewritten.content,
+                seo_title=rewritten.seo_title,
+                seo_description=rewritten.seo_description,
+            )
+        if not language_check.ok:
+            logger.warning(
+                "Grouped draft category {} still not in Vietnamese ({}); forcing human review",
+                category,
+                ", ".join(language_check.problems),
+            )
+            force_review = True
+            extra_flags = list(extra_flags or []) + ["not_vietnamese"]
         slug = article_rewriter.make_slug(rewritten.title)
         article_id = uuid7()
         generated_image: GeneratedImageResult | None = None

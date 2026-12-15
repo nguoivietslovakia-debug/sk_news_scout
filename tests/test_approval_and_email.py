@@ -57,7 +57,8 @@ def test_token_roundtrip_tamper_and_expiry():
 
 
 def _article(**kwargs):
-    base = dict(id="art-1", title="Hạn gia hạn cư trú", summary="Tóm tắt", categories=["residency"],
+    base = dict(id="art-1", title="Hạn gia hạn cư trú", summary="Tóm tắt", categories=["residency"], language="vi",
+                content="Bộ Nội vụ Slovakia thông báo hạn gia hạn giấy phép cư trú cho người nước ngoài.",
                 status=ProcessedStatus.DRAFT, needs_human_review=True, flags=["sensitive"], scores={"overall": 70},
                 recommendation_reason="[verification: failed] Fact-check problems:\n- [contradicted] 30/4")
     base.update(kwargs)
@@ -172,3 +173,24 @@ def test_sent_email_has_date_and_message_id(monkeypatch):
     monkeypatch.setattr(es.settings, "notify_emails_raw", "info@example.sk")
     es._send_sync("s", "t", None)
     assert sent["m"]["Date"] and sent["m"]["Message-ID"].endswith("@example.sk>")
+
+
+def test_email_link_refuses_slovak_text_for_vietnamese_site(monkeypatch):
+    article = _article(flags=[], title="Zamestnávatelia získajú prístup k vízovému portálu",
+                       content="Slovenský vízový portál sa od januára otvorí aj pre zamestnávateľov.")
+
+    async def get_or_none(id):
+        return article
+
+    async def save(update_fields):
+        raise AssertionError("must not save")
+
+    article.save = save
+    monkeypatch.setattr(email_actions.ArticleProcessed, "get_or_none", staticmethod(get_or_none))
+    app = FastAPI()
+    app.include_router(email_actions.router, prefix="/api/v1")
+    client = TestClient(app)
+    token = email_service.make_action_token("art-1", "approve")
+    refused = client.post(f"/api/v1/email-actions/{token}")
+    assert refused.status_code == 422 and "nie je po vietnamsky" in refused.text
+    assert article.status == ProcessedStatus.DRAFT

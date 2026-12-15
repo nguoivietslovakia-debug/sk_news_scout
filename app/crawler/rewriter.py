@@ -207,10 +207,15 @@ class ArticleRewriter:
                 "article's headers and summary. Avoid logos, copyrighted characters, text-heavy images, and invented facts.\n"
             )
         return (
-            f"You are the Tổng biên tập for NguoiViet.sk. Rewrite these source articles into {output_language.value} "
+            f"You are the Tổng biên tập for NguoiViet.sk. Rewrite these source articles into {ArticleRewriter._language_name(output_language)} "
             "as a Vietnamese editorial article, not a sentence-by-sentence translation. "
             f"{audience_instruction}\n"
             "Write natural, fluent Vietnamese with a neutral, objective, professional digital-news tone. "
+            "LANGUAGE RULE (checked automatically; a draft that breaks it is never published): title, summary, "
+            "content, seo_title, seo_description and tags must be written entirely in Vietnamese (tiếng Việt) even "
+            "though the sources are in Slovak. Never copy Slovak sentences or a Slovak headline. Slovak words are "
+            "allowed only for proper names, place names and official names of offices or laws, ideally with a "
+            "Vietnamese explanation. Only the original article titles in the '## Nguồn' list stay in Slovak.\n"
             "Use only verified facts from the provided source materials. Do not invent dates, numbers, names, "
             "policy facts, quotes, context, or next steps. Do not speculate or add personal opinions.\n"
             "Avoid clickbait and never use these phrases: gây sốc, không thể tin nổi, ai cũng bất ngờ, bạn phải xem ngay.\n"
@@ -258,6 +263,15 @@ class ArticleRewriter:
             f"Working title: {title}\n"
             f"Source articles:\n{source_block}"
         )
+
+    @staticmethod
+    def _language_name(output_language: Language) -> str:
+        """Human language name for the prompt (the bare code 'vi' was sometimes ignored)."""
+        return {
+            Language.VI: "Vietnamese (tiếng Việt)",
+            Language.SK: "Slovak",
+            Language.EN: "English",
+        }.get(output_language, str(getattr(output_language, "value", output_language)))
 
     @staticmethod
     def _audience_instruction(output_language: Language) -> str:
