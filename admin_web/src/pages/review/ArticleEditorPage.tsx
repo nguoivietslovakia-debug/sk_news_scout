@@ -130,7 +130,7 @@ export function ArticleEditorPage() {
       const response = await api.post<ApiResponse<Article>>(`/admin/articles/${articleId}/${action}`)
       return unwrapApiData(response.data)
     },
-    onSuccess: async (article) => {
+    onSuccess: async (article, action) => {
       setError(null)
       queryClient.setQueryData(['article', articleId], article)
       await Promise.all([
@@ -138,6 +138,9 @@ export function ArticleEditorPage() {
         queryClient.invalidateQueries({ queryKey: ['review-queue'] }),
         queryClient.invalidateQueries({ queryKey: ['article-history', articleId] }),
       ])
+      // After a decision go straight back to the articles still waiting for approval.
+      const done = { approve: 'Schválené', publish: 'Zverejnené', reject: 'Zamietnuté' }[action]
+      navigate('/review?status=draft', { state: { notice: `${done}: ${article.title}` } })
     },
     onError: (mutationError) => {
       setError(getApiErrorMessage(mutationError, 'Unable to update article status'))

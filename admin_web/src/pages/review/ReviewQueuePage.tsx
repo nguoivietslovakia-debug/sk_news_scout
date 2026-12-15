@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, ChevronsUpDown } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { useMemo, useState } from 'react'
 
 import { Badge } from '../../components/ui/Badge'
@@ -32,7 +32,15 @@ const RECOMMENDATION_TONE: Record<string, 'success' | 'warning' | 'neutral'> = {
 
 export function ReviewQueuePage() {
   const [page, setPage] = useState(1)
-  const [status, setStatus] = useState('')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const location = useLocation()
+  const notice = (location.state as { notice?: string } | null)?.notice
+  const [status, setStatusState] = useState(searchParams.get('status') ?? '')
+  const setStatus = (value: string) => {
+    setStatusState(value)
+    setPage(1)
+    setSearchParams(value ? { status: value } : {}, { replace: true })
+  }
   const [priority, setPriority] = useState('')
   const [category, setCategory] = useState('')
   const [search, setSearch] = useState('')
@@ -96,11 +104,17 @@ export function ReviewQueuePage() {
         </Button>
       </div>
       <TipModal categories={categoriesQuery.data ?? []} onClose={() => setTipOpen(false)} open={tipOpen} />
+      {notice ? (
+        <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800" role="status">
+          ✓ {notice}
+          {status === 'draft' ? ' – nižšie sú články, ktoré ešte čakajú na schválenie.' : ''}
+        </p>
+      ) : null}
 
       <div className="grid gap-4 md:grid-cols-4">
         <Select label="Status" onChange={(event) => setStatus(event.target.value)} value={status}>
           <option value="">All</option>
-          <option value="draft">draft</option>
+          <option value="draft">draft (čaká na schválenie)</option>
           <option value="approved">approved</option>
           <option value="rejected">rejected</option>
           <option value="published">published</option>
